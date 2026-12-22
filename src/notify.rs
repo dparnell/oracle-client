@@ -170,8 +170,12 @@ const NS_CHANGE: u32 = 2;
 
 impl Connection {
     /// Registers for change notification. Add queries with [`Subscription::register`].
-    /// Needs the CHANGE NOTIFICATION privilege.
+    /// Needs the CHANGE NOTIFICATION privilege and a 10.2 server.
     pub fn subscribe_changes(&self, o: &SubscribeOptions) -> Result<Subscription> {
+        if self.protocol_version() < 4 {
+            // 9i would end the session.
+            return Err(Error::Usage("change notification needs Oracle 10.2 or later".into()));
+        }
         self.subscribe("", NS_CHANGE, o)
     }
     /// Registers for messages on `queue`, given as `SCHEMA.QUEUE` or `SCHEMA.QUEUE:CONSUMER`.
@@ -190,8 +194,9 @@ impl Connection {
         let location = format!("(ADDRESS=(PROTOCOL=tcp)(HOST={host})(PORT={port}))?PR=0");
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, events) = channel();
+        let ver = self.protocol_version();
         let s = stop.clone();
-        std::thread::Builder::new().name("oraclient-notify".into()).spawn(move || serve(listener, context, ns, tx, s))?;
+        std::thread::Builder::new().name("oraclient-notify".into()).spawn(move || serve(listener, context, ns, ver, tx, s))?;
         let mut sub = Subscription { conn: self.clone(), id: 0, context, name: name.into(), location, port, stop, events };
         sub.id = sub.call(1, ns, o)?;
         Ok(sub)
@@ -351,7 +356,7 @@ fn ended() -> Error {
     Error::Usage("the notification listener has stopped".into())
 }
 
-fn serve(l: TcpListener, context: [u8; 4], ns: u32, tx: Sender<Event>, stop: Arc<AtomicBool>) {
+fn serve(l: TcpListener, context: [u8; 4], ns: u32, ver: u8, tx: Sender<Event>, stop: Arc<AtomicBool>) {
     for s in l.incoming() {
         if stop.load(Ordering::SeqCst) {
             return;
@@ -359,7 +364,7 @@ fn serve(l: TcpListener, context: [u8; 4], ns: u32, tx: Sender<Event>, stop: Arc
         let (Ok(s), tx, stop) = (s, tx.clone(), stop.clone()) else { continue };
         // One thread per emon connection; a failure only ends that connection.
         std::thread::spawn(move || {
-            let _ = deliver(s, context, ns, tx, stop);
+            let _ = deliver(s, context, ns, ver, tx, stop);
         });
     }
 }
@@ -449,14 +454,14 @@ fn item(r: &mut impl Read) -> Result<Vec<u8>> {
     r.bytes(n)
 }
 
-fn deliver(s: TcpStream, context: [u8; 4], ns: u32, tx: Sender<Event>, stop: Arc<AtomicBool>) -> Result<()> {
+fn deliver(s: TcpStream, context: [u8; 4], ns: u32, ver: u8, tx: Sender<Event>, stop: Arc<AtomicBool>) -> Result<()> {
     let mut r = Stream { s, buf: vec![], at: 0 };
     loop {
         // The stream lies idle between notifications.
         if r.at == r.buf.len() {
             r.next()?;
         }
-        let (mine, event) = notification(&mut r, &context, ns)?;
+        let (mine, event) = notification(&mut r, &context, ns, ver)?;
         if stop.load(Ordering::SeqCst) {
             return Ok(());
         }
@@ -469,7 +474,7 @@ fn deliver(s: TcpStream, context: [u8; 4], ns: u32, tx: Sender<Event>, stop: Arc
 }
 
 /// Reads one notification; the flag tells whether it carries our registration context.
-fn notification(r: &mut impl Read, context: &[u8; 4], ns: u32) -> Result<(bool, Option<Event>)> {
+fn notification(r: &mut impl Read, context: &[u8; 4], ns: u32, ver: u8) -> Result<(bool, Option<Event>)> {
     let version = r.u16be()?;
     let header = u32be(r)?;
     item(r)?; // character set
@@ -489,7 +494,7 @@ fn notification(r: &mut impl Read, context: &[u8; 4], ns: u32) -> Result<(bool, 
         let n = u32be(r)? as usize;
         let body = r.bytes(n)?;
         let b = &mut Slice(&body);
-        event = Some(if ns == NS_CHANGE { Event::Change(change_event(b)?) } else { Event::Queue(queue_event(b)?) });
+        event = Some(if ns == NS_CHANGE { Event::Change(change_event(b)?) } else { Event::Queue(queue_event(b, ver)?) });
     }
     if version >= 3 {
         r.u16be()?;
@@ -560,7 +565,7 @@ fn tables(r: &mut Slice) -> Result<Vec<TableChange>> {
         .collect()
 }
 
-fn queue_event(r: &mut Slice) -> Result<QueueEvent> {
+fn queue_event(r: &mut Slice, ver: u8) -> Result<QueueEvent> {
     item(r)?; // registration name
     item(r)?; // namespace
     let mut e = QueueEvent { queue: String::new(), consumer: String::new(), message_id: vec![], payload: item(r)?, correlation: String::new(), priority: 0, enqueue_time: None };
@@ -571,7 +576,9 @@ fn queue_event(r: &mut Slice) -> Result<QueueEvent> {
         let n = v.iter().fold(0i64, |a, b| a << 8 | *b as i64) as i32;
         if sign.first() == Some(&1) { -n } else { n }
     };
-    item(r)?; // delivery mode
+    if ver >= 4 {
+        item(r)?; // delivery mode
+    }
     e.queue = text(item(r)?);
     e.message_id = item(r)?;
     e.consumer = text(item(r)?);
@@ -633,7 +640,7 @@ mod tests {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = l.local_addr().unwrap();
         let (tx, rx) = channel();
-        std::thread::spawn(move || serve(l, [9, 8, 7, 6], NS_CHANGE, tx, Arc::default()));
+        std::thread::spawn(move || serve(l, [9, 8, 7, 6], NS_CHANGE, 6, tx, Arc::default()));
         let mut s = TcpStream::connect(addr).unwrap();
         s.write_all(&encode_packet(packet::CONNECT, 0, &[0; 50])).unwrap();
         assert_eq!(read_packet(&mut s).unwrap().kind, packet::ACCEPT);
@@ -653,6 +660,20 @@ mod tests {
     #[test]
     fn foreign_registrations_are_refused() {
         let n = sample(&[0; 4]);
-        assert!(notification(&mut Slice(&n), &[1; 4], NS_CHANGE).is_err());
+        assert!(notification(&mut Slice(&n), &[1; 4], NS_CHANGE, 6).is_err());
+    }
+
+    #[test]
+    fn queue_events_with_and_without_a_delivery_mode() {
+        let body = |mode: bool| {
+            let mut b = vec![];
+            for v in [&b"U.Q"[..], &[1], b"data"].into_iter().chain(mode.then_some(&[1][..])).chain([&b"U.Q"[..], &[7; 16], b"", &[0], &[0, 0, 0, 4], &[0; 4], &[1], &[0, 0, 0, 1], &[0; 4], &[120, 126, 12, 22, 1, 1, 1], &[0], b"", b"c9"]) {
+                put(&mut b, v);
+            }
+            b
+        };
+        let (old, new) = (queue_event(&mut Slice(&body(false)), 2).unwrap(), queue_event(&mut Slice(&body(true)), 4).unwrap());
+        assert_eq!(old, new);
+        assert_eq!((&old.queue[..], &old.payload[..], old.priority, &old.correlation[..]), ("U.Q", &b"data"[..], 4, "c9"));
     }
 }

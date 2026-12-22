@@ -37,6 +37,7 @@ pub struct DirectOptions {
 pub struct DirectLoad {
     conn: Connection,
     cursor: u32,
+    version: u32,
     columns: Vec<Column>,
     buf: Vec<u8>,
     rows: u64,
@@ -49,11 +50,15 @@ fn numbers(r: &mut impl Read) -> Result<Vec<u32>> {
     (0..n).map(|_| r.ub4()).collect()
 }
 
+const STREAM_VERSION: u32 = 400;
+/// The last version with the row format of 9i.
+const OLD_VERSION: u32 = 200;
+
 /// Input values of the prepare call, by position.
 fn prepare_values(o: &DirectOptions) -> Vec<u32> {
     let mut v = vec![0; 27];
-    v[0] = 400; // interface version
-    v[1] = 400; // stream version
+    v[0] = STREAM_VERSION; // interface version
+    v[1] = STREAM_VERSION;
     v[3] = o.nolog as u32;
     v[4] = o.parallel as u32;
     v[13] = 1;
@@ -111,7 +116,9 @@ impl Connection {
         .check()?;
         let cursor = *values.get(3).ok_or_else(|| Error::proto("direct path prepare returned no cursor"))?;
         drop(c);
-        let load = DirectLoad { conn: self.clone(), cursor, columns: cols, buf: vec![], rows: 0, done: false };
+        // The server answers with the stream version it knows: 400 since 11.1, 300 in 10g, 200 in 9i.
+        let version = values.get(1).copied().filter(|v| (1..=STREAM_VERSION).contains(v)).unwrap_or(STREAM_VERSION);
+        let load = DirectLoad { conn: self.clone(), cursor, version, columns: cols, buf: vec![], rows: 0, done: false };
         if load.columns.len() != columns.len() {
             return Err(Error::proto(format!("direct path prepare described {} of {} columns", load.columns.len(), columns.len())));
         }
@@ -119,9 +126,22 @@ impl Connection {
     }
 }
 
+/// Row formats of the stream.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Form {
+    /// Row pieces with their length.
+    Fast,
+    /// Row pieces without, for tables with LOB columns.
+    Plain,
+    /// 9i, version 200: likewise without, and every column has a length of two bytes.
+    Old,
+}
+
 /// Appends a column's length prefix and data.
-fn put_column(out: &mut Vec<u8>, v: &[u8]) {
-    if v.len() <= 250 {
+fn put_column(out: &mut Vec<u8>, v: &[u8], form: Form) {
+    if form == Form::Old {
+        out.extend_from_slice(&(v.len() as u16).to_be_bytes());
+    } else if v.len() <= 250 {
         out.push(v.len() as u8);
     } else {
         out.push(0xfe);
@@ -130,9 +150,9 @@ fn put_column(out: &mut Vec<u8>, v: &[u8]) {
     out.extend_from_slice(v);
 }
 
-/// Encodes one row as one or more row pieces. `None` is NULL. Pieces for tables with LOB columns are
-/// not `fast`: their header has no length.
-fn encode_row(out: &mut Vec<u8>, row: &[Option<Vec<u8>>], fast: bool) {
+/// Encodes one row as one or more row pieces. `None` is NULL.
+fn encode_row(out: &mut Vec<u8>, row: &[Option<Vec<u8>>], form: Form) {
+    let fast = form == Form::Fast;
     let base = if fast { FAST } else { 0 };
     let mut flags = base | FIRST;
     let mut start = out.len();
@@ -156,7 +176,7 @@ fn encode_row(out: &mut Vec<u8>, row: &[Option<Vec<u8>>], fast: bool) {
                     (flags, start, count) = (base, out.len(), 0);
                     open(out);
                 }
-                out.push(0xff);
+                out.extend_from_slice(if form == Form::Old { &[0xff, 0xff] } else { &[0xff] });
                 count += 1;
                 continue;
             }
@@ -171,7 +191,7 @@ fn encode_row(out: &mut Vec<u8>, row: &[Option<Vec<u8>>], fast: bool) {
                 continue;
             }
             let n = rest.len().min(room);
-            put_column(out, &rest[..n]);
+            put_column(out, &rest[..n], form);
             count += 1;
             rest = &rest[n..];
             if rest.is_empty() {
@@ -214,8 +234,12 @@ impl DirectLoad {
                 v => Some(self.wire(v, c)?),
             });
         }
-        let fast = !self.columns.iter().any(|c| c.ty.is_lob());
-        encode_row(&mut self.buf, &row, fast);
+        let form = match self.version {
+            ..=OLD_VERSION => Form::Old,
+            _ if self.columns.iter().any(|c| c.ty.is_lob()) => Form::Plain,
+            _ => Form::Fast,
+        };
+        encode_row(&mut self.buf, &row, form);
         self.rows += 1;
         if self.buf.len() >= BUFFER { self.flush() } else { Ok(()) }
     }
@@ -238,7 +262,15 @@ impl DirectLoad {
             SqlType::Blob | SqlType::LongRaw => SqlType::Raw,
             t => t.clone(),
         };
-        let w = scalar_wire(v, &ty, cs).map_err(|e| Error::Convert(format!("column {}: {e}", c.name)))?;
+        let mut w = scalar_wire(v, &ty, cs).map_err(|e| Error::Convert(format!("column {}: {e}", c.name)))?;
+        if matches!(ty, SqlType::Timestamp | SqlType::TimestampLtz) && w.len() == 11 && w.ends_with(&[0; 4]) {
+            // Databases store whole seconds without a fraction, and 9i takes the two forms for different times.
+            w.truncate(7);
+        }
+        if self.version <= OLD_VERSION && c.ty.is_lob() && ty == SqlType::NVarchar && self.conn.server_is_little_endian() {
+            // 9i stores this text in its own byte order.
+            w.chunks_exact_mut(2).for_each(|u| u.swap(0, 1));
+        }
         if c.size > 0 && w.len() > c.size as usize && matches!(ty, SqlType::Varchar | SqlType::NVarchar | SqlType::Char | SqlType::NChar | SqlType::Raw) && ty == c.ty {
             return Err(Error::Convert(format!("column {}: {} bytes exceed the maximum of {}", c.name, w.len(), c.size)));
         }
@@ -255,7 +287,7 @@ impl DirectLoad {
             .builder(op::DIRECT_LOAD)?
             .int("dplscsr", self.cursor as i64)
             .text("dplsbuf", "dplsbfl", &self.buf)
-            .int("dplsvrsn", 400)
+            .int("dplsvrsn", self.version as i64)
             .out("dplso4")
             .out("dplso4l");
         self.buf.clear();
@@ -364,7 +396,7 @@ mod tests {
     #[test]
     fn small_row_layout() {
         let mut b = vec![];
-        encode_row(&mut b, &[Some(vec![0xc1, 2]), None, Some(b"abc".to_vec())], true);
+        encode_row(&mut b, &[Some(vec![0xc1, 2]), None, Some(b"abc".to_vec())], Form::Fast);
         assert_eq!(b, [0x1c, 0, 12, 3, 2, 0xc1, 2, 0xff, 3, b'a', b'b', b'c']);
     }
 
@@ -374,8 +406,16 @@ mod tests {
         let r1 = vec![Some(vec![1; 251]), Some(big), None, Some(vec![9])];
         let r2: Vec<_> = (0..600).map(|i| (i % 3 != 0).then(|| vec![i as u8; 300])).collect();
         let mut b = vec![];
-        encode_row(&mut b, &r1, true);
-        encode_row(&mut b, &r2, true);
+        encode_row(&mut b, &r1, Form::Fast);
+        encode_row(&mut b, &r2, Form::Fast);
         assert_eq!(decode(&b), [r1, r2]);
+    }
+
+    #[test]
+    fn rows_for_9i() {
+        let mut b = vec![];
+        encode_row(&mut b, &[Some(vec![0xc1, 2]), None, Some(vec![b'A'; 300])], Form::Old);
+        assert_eq!(b[..10], [12, 3, 0, 2, 0xc1, 2, 0xff, 0xff, 1, 44]);
+        assert_eq!(b.len(), 310);
     }
 }

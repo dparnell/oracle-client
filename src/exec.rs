@@ -39,6 +39,8 @@ pub mod flag {
 }
 
 const FL2_LOB_PREFETCH: u64 = 0x0200_0000;
+/// Field version of 11.1.
+const PREFETCH_VERSION: u8 = 5;
 /// Largest value of the JSON type, all of which is sent with the row.
 pub(crate) const JSON_SIZE: u32 = 32 << 20;
 /// First field version with the JSON type (20c).
@@ -402,7 +404,7 @@ fn write_value(w: &mut Writer, v: &Value, ty: &SqlType, cs: Charsets) -> Result<
             w.ub4(0).ub4(0).ub4(0).ub2(0).ub4(image.len() as u32).ub2(1).clr(&image);
         }
         (SqlType::Cursor, Value::Cursor(c)) => {
-            // The number is universal in both encodings, and zero for a cursor to be opened.
+            // The number is universal in all encodings, and zero for a cursor to be opened.
             w.clr(&Writer::new().uint(c.id() as u64).buf);
         }
         (SqlType::Cursor, _) => {
@@ -568,6 +570,8 @@ pub struct Reply {
     /// Per bind position: OUT value, or `Array` of returned rows for RETURNING binds.
     pub out: Vec<Option<Value>>,
     pub end: End,
+    /// Number of the row a scrollable cursor was moved to, if it was not named in the call.
+    pub position: u32,
     /// Query id assigned to a registered query.
     pub query_id: u64,
     /// Rows affected by each iteration, if asked for.
@@ -647,8 +651,10 @@ impl<'a> Receiver<'a> {
         let r = &mut c.net;
         r.u8()?;
         r.ub2()?; // columns
-        r.ub4()?; // iteration
-        r.ub4()?; // number of iterations
+        // Iteration and number of iterations.
+        for _ in 0..2 {
+            if c.ver >= 3 { r.ub4()? } else { r.ub2()? as u32 };
+        }
         r.ub2()?;
         let v = r.dalc()?;
         self.present = (!v.is_empty()).then_some(v);
@@ -712,8 +718,10 @@ impl<'a> Receiver<'a> {
         let n = c.net.ub2()?;
         for i in 0..n {
             let v = c.net.ub4()?;
-            if i == 2 {
-                self.cursor = v;
+            match i {
+                2 => self.cursor = v,
+                4 => self.reply.position = v,
+                _ => {}
             }
         }
         let n = c.net.ub2()? as usize;
@@ -744,7 +752,8 @@ impl<'a> Receiver<'a> {
 }
 
 /// Define descriptors for a described result set, requesting LOB prefetch and full-size LONGs.
-pub fn defines_for(columns: &[Column], lob_prefetch: u32, ncharset: u16) -> Vec<Oac> {
+/// `ver` is the field version: rows from servers before 11.1 carry only the locators of LOBs.
+pub fn defines_for(columns: &[Column], lob_prefetch: u32, ncharset: u16, ver: u8) -> Vec<Oac> {
     columns
         .iter()
         .map(|c| {
@@ -759,8 +768,10 @@ pub fn defines_for(columns: &[Column], lob_prefetch: u32, ncharset: u16) -> Vec<
                 }
                 112 | 113 => {
                     o = Oac::for_type(&c.ty, 4000, ncharset);
-                    o.flags2 = FL2_LOB_PREFETCH;
-                    o.chars = lob_prefetch;
+                    if ver >= PREFETCH_VERSION {
+                        o.flags2 = FL2_LOB_PREFETCH;
+                        o.chars = lob_prefetch;
+                    }
                 }
                 119 => o = Oac::for_type(&SqlType::Json, JSON_SIZE, ncharset),
                 109 | 111 => {

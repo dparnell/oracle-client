@@ -17,7 +17,7 @@ for row in conn.query("select ename, sal from emp where deptno = :1", &[&10])? {
 | [docs/protocol/](docs/protocol/01-transport.md) | the network protocol: [transport](docs/protocol/01-transport.md), [security](docs/protocol/02-security.md), [calls](docs/protocol/03-ttc.md), [types](docs/protocol/04-types.md), [call schema](docs/protocol/05-native-call-schema.md), [features](docs/protocol/06-features.md), [status](docs/protocol/07-status.md), [every packet type](docs/protocol/08-packet-types.md) |
 | [examples/](examples) | a program for each feature |
 
-This is a Rust library with its own API, not a drop-in replacement for `oci.dll`. Tested with Oracle 11.2 and 19c; it also has what the 21c client added, as far as [that could be done](docs/coverage.md).
+This is a Rust library with its own API, not a drop-in replacement for `oci.dll`. Tested with Oracle 9.2, 10.2, 11.2 and 19c; it also has what the 21c client added, as far as [that could be done](docs/coverage.md).
 
 ## Examples
 

@@ -350,6 +350,10 @@ impl Session {
             }
         }
     }
+    /// True if interrupts are announced by TCP urgent data.
+    pub fn uses_urgent_data(&self) -> bool {
+        self.stream.urgent
+    }
     pub fn interrupter(&self) -> Result<Interrupter> {
         self.stream.interrupter()
     }

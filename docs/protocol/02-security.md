@@ -133,12 +133,34 @@ PBKDF2-HMAC-SHA512(hex(C ‖ S), salt, `AUTH_PBKDF2_SDER_COUNT`, 32), and the cl
 **Passwords** (`AUTH_PASSWORD`, `AUTH_NEWPASSWORD`) are AES-CBC(common key, IV 0, 16 random bytes ‖ password) with PKCS#7
 padding.
 
+### Logon to 9i and older (O3LOGON)
+
+The same two calls, but the client has no session key of its own: it sends no `AUTH_SESSKEY`, and the server returns neither `AUTH_VFR_DATA` nor
+a proof. A server accepts it only from clients that announce it in [compile capability 4](03-ttc.md#setup), otherwise the first call already
+ends with ORA-01017. This client announces it only to servers of field version 1 and 2, because it is weak: whoever has the 10g hash needs nothing else.
+
+The hash is the one of the 10g verifier, 8 bytes. The length of the server's session key tells the variant.
+
+**16 bytes (9i).** `D(secret, label)` stands for h₁ ‖ h₂, 40 bytes, with h₁ = SHA1(secret ‖ label) and h₂ = SHA1(secret ‖ h₁' ‖ label), where h₁' is
+h₁ with `02` as its first byte. The cipher is 3DES-EDE-CBC with the first 24 bytes of D as key and the IV `80 20 40 04 08 02 10 01`.
+
+* The session key is decrypted with D(hash, L₁), L₁ = `A2FBE6AD4C7D1E3D6EB0B76C97EFFF8444710284ACF13B295C0F0CB18775EF`.
+* The password is encrypted with D(session key, L₂), L₂ = `F2FF9787153707760727E27FA3B1D6733F2FD152ABACC0`, padded first as follows.
+
+The padding is random, at least 5 bytes, and makes the whole a multiple of 8 and at least 16. Its n bytes, taken from the *last* one, are paired with bytes 24, 25, … of D.
+Each padding byte xor its partner has even parity, except for the first padding byte, where it is odd: so the server finds the end of the password.
+Finally the first four bytes of the block change places with the last four.
+
+**8 bytes (8i).** DES-CBC with IV zero throughout: the session key is decrypted with the hash, and the password, padded with zeros to a multiple of 8, is encrypted with
+the session key. One more digit after the hex text is the number of zeros. *Not verified* with a server.
+
 Other entries of the second call:
 
 | key | meaning |
 |---|---|
 | `AUTH_ALTER_SESSION` (flag 1) | `ALTER SESSION SET NLS_LANGUAGE=… NLS_TERRITORY=…` with a final zero byte |
 | `AUTH_ACL` | `8800` |
+| `AUTH_INTERNALNAME`, `AUTH_EXTERNALNAME` (with a final zero byte) | name of the client's side in global transactions. 10g and older refuse those without it (ORA-02048), whatever it is. The original client leaves it to the application (`OCI_ATTR_INTERNAL_NAME`); this one sends `oraclient` |
 | `PROXY_CLIENT_NAME`, `INITIAL_CLIENT_ROLE` | proxy logon |
 | `AUTH_ORA_EDITION` | edition |
 | `AUTH_TOKEN`, `AUTH_HEADER`, `AUTH_SIGNATURE` | see [tokens](#access-tokens) |

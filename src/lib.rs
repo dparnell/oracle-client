@@ -37,7 +37,7 @@ pub use failover::{Failover, FailoverEvent, FailoverMode};
 pub use lob::Lob;
 pub use rpc::ClientInfo;
 pub use statement::{Bind, Column, Cursor, Dir, Executed, Params, Row, Rows, Scroll, Statement, ToBind};
-pub use ttc::codec::Encoding;
+pub use ttc::codec::{ByteOrder, Encoding, Layout, Representations};
 pub use types::{FromValue, IntervalDS, IntervalYM, Json, Number, Object, ObjectType, Rowid, SqlType, Timestamp, TypeKind, Value, Zone};
 
 /// Compiles the examples in the guide.

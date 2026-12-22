@@ -67,10 +67,17 @@ connection class and purity in `Config` win over the descriptor.
 
 ### Encoding of integers
 
-The messages of the protocol contain integers and pointers in one of two encodings. `Encoding::Universal`, the default, has
-variable length and works with every server. `Encoding::Native` is the memory format of x86-64 and what Oracle's own client uses there.
-Results are the same; native messages are larger, so choose it to compare recordings with the original client or when a server gives
-trouble with the other.
+The messages of the protocol contain integers and pointers. `Encoding` says in which form to ask for them:
+
+| | |
+|---|---|
+| `Encoding::Universal` | the default: variable length, works with every server |
+| `Encoding::Native` | the memory format of x86-64, which Oracle's own client asks for there |
+| `Encoding::Fixed(Layout { order, pointer })` | that of another machine: `ByteOrder::Little`, `Big` or `Middle`, and pointers of 2, 4, 8 or 16 bytes |
+| `Encoding::Any` | whichever the server has itself |
+
+Results are the same; the fixed-size forms make larger messages, so choose one to compare recordings with the original client or when a
+server gives trouble with the other. A server accepts its own machine's format only, and decides for each type: what it does not have stays universal.
 
 ```rust,no_run
 # use oraclient::*;
@@ -78,11 +85,13 @@ trouble with the other.
 let mut cfg = Config::new("scott", "tiger", "dbhost/orcl");
 cfg.encoding = Encoding::Native;
 let conn = cfg.connect()?;
-println!("{:?}", conn.encoding()?);                     // Universal if the server declined
+println!("{:?}", conn.encoding()?);                     // Universal if the server declined, Any for a mixture
+println!("{:?}", conn.representations()?);              // type by type
 # Ok(()) }
 ```
 
-The examples and the live tests ask for it when the environment variable `ORA_ENCODING` is `native`.
+The examples and the live tests take it from the environment variable `ORA_ENCODING`: `universal`, `native`, `any`, or byte order and
+pointer size in bits such as `big-32`.
 
 ### Protecting the connection
 
@@ -310,7 +319,7 @@ match conn.execute("insert into t values (1)", &()) {
 
 ## Sessions and cancelling
 
-`set_client_info`, `set_current_schema` and `set_app_context` cost no extra round trip where possible. `interrupt()` cancels the call that another thread is
+`set_client_info`, `set_current_schema` and `set_app_context` cost no extra round trip where possible. 9i only takes the identifier of `set_client_info` and has no client contexts. `interrupt()` cancels the call that another thread is
 waiting for; it fails with ORA-01013 and the session remains usable. If the network does not carry TCP urgent data, set `Config::disable_oob`; then,
 and with TLS, a call that is merely waiting in the server is only cancelled when it continues. Some servers do not support urgent data at all.
 

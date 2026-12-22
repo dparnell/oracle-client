@@ -1,5 +1,5 @@
 //! Tests against a real database. They are skipped unless `ORA_CONNECT`, `ORA_USER` and
-//! `ORA_PASSWORD` are set. `ORA_ENCODING=native` runs them with the native encoding.
+//! `ORA_PASSWORD` are set. `ORA_ENCODING` runs them with another encoding, such as `native` or `any`.
 //!
 //! Every object created is named `ORACLIENT_...` and dropped again. Some tests need the CREATE TYPE,
 //! AQ administrator or CHANGE NOTIFICATION privileges.
@@ -11,14 +11,14 @@ use oraclient::direct::DirectOptions;
 use oraclient::notify::{operation, Event, EventKind, SubscribeOptions};
 use oraclient::pool::{Acquire, PoolConfig};
 use oraclient::txn::{Prepared, XaOptions, XaStart, Xid};
-use oraclient::{named, params, Bind, ClientInfo, Config, Connection, Cursor, Encoding, IntervalDS, IntervalYM, Json, Lob, Number, Object, Rowid, Scroll, SqlType, Timestamp, TypeKind, Value, Zone};
+use oraclient::{named, params, Bind, ByteOrder, ClientInfo, Config, Connection, Cursor, Encoding, IntervalDS, IntervalYM, Json, Layout, Lob, Number, Object, Representations, Rowid, Scroll, SqlType, Timestamp, TypeKind, Value, Zone};
 
 fn config() -> Option<Config> {
     let v = |k: &str| std::env::var(k).ok();
     let mut c = Config::new(&v("ORA_USER")?, &v("ORA_PASSWORD")?, &v("ORA_CONNECT")?);
     c.call_timeout = Some(Duration::from_secs(v("ORA_TIMEOUT").and_then(|t| t.parse().ok()).unwrap_or(30)));
-    if v("ORA_ENCODING").as_deref() == Some("native") {
-        c.encoding = Encoding::Native;
+    if let Some(e) = v("ORA_ENCODING") {
+        c.encoding = e.parse().unwrap();
     }
     Some(c)
 }
@@ -37,6 +37,8 @@ struct Fixture(Connection, String);
 
 impl Fixture {
     fn new(c: &Connection, create: &str, undo: &str) -> Fixture {
+        // There is no recycle bin before 10g.
+        let undo = if c.server_version()[0] < 10 { undo.trim_end_matches(" purge") } else { undo };
         let _ = c.execute(undo, &());
         c.execute(create, &()).unwrap_or_else(|e| panic!("{create}: {e}"));
         Fixture(c.clone(), undo.into())
@@ -55,6 +57,18 @@ impl Drop for Fixture {
     }
 }
 
+/// Keeps the server busy for longer than any test waits.
+fn work(c: &Connection) -> oraclient::Result<()> {
+    if c.protocol_version() < 5 {
+        // Queries of old servers do not always look for interrupts, and one that was given up would go on for hours.
+        return c.execute("declare t date := sysdate; n number := 0; begin while sysdate < t + 20 / 86400 loop n := n + 1; end loop; end;", &()).map(drop);
+    }
+    c.query_row("select count(*) from all_objects a, all_objects b, all_objects d", &()).map(drop)
+}
+
+/// `sys_context('userenv', 'sid')` is empty before 10g.
+const SID: &str = "select sid from v$mystat where rownum = 1";
+
 fn one<T: oraclient::FromValue>(c: &Connection, sql: &str) -> T {
     c.query_row(sql, &()).unwrap().unwrap().get(0).unwrap()
 }
@@ -62,17 +76,21 @@ fn one<T: oraclient::FromValue>(c: &Connection, sql: &str) -> T {
 #[test]
 fn scalar_types_round_trip() {
     let c = connect!();
+    let float = if c.protocol_version() < 3 { "number" } else { "binary_float" };
+    let double = if c.protocol_version() < 3 { "number" } else { "binary_double" };
     let _t = Fixture::table(
         &c,
         "types",
-        "id number, v varchar2(100), nv nvarchar2(100), ch char(5), n number(38,10), bf binary_float, bd binary_double, d date, ts timestamp(9), tz timestamp(9) with time zone, \
-         ym interval year(4) to month, ds interval day(9) to second(9), r raw(200), rid rowid",
+        &format!(
+            "id number, v varchar2(100), nv nvarchar2(100), ch char(5), n number(38,10), bf {float}, bd {double}, d date, ts timestamp(9), tz timestamp(9) with time zone, \
+             ym interval year(4) to month, ds interval day(9) to second(9), r raw(200), rid rowid"
+        ),
     );
     let when = Timestamp::new(1999, 12, 31, 23, 59, 58, 123_456_789).unwrap();
     let day = Timestamp::new(-44, 3, 15, 12, 0, 0, 0).unwrap();
     let rid: Rowid = one(&c, "select rowid from dual");
     let number: Number = "-1234567890123456789012345678.0123456789".parse().unwrap();
-    let values = vec![
+    let mut values = vec![
         Value::from("naïve €uro"),
         "日本語 Žižka".into(),
         "ab".into(),
@@ -87,10 +105,16 @@ fn scalar_types_round_trip() {
         vec![0u8, 255, 1].into(),
         rid.into(),
     ];
-    let types = [
+    let mut types = [
         SqlType::Varchar, SqlType::NVarchar, SqlType::Char, SqlType::Number, SqlType::BinaryFloat, SqlType::BinaryDouble, SqlType::Date, SqlType::Timestamp, SqlType::TimestampTz, SqlType::IntervalYM,
         SqlType::IntervalDS, SqlType::Raw, SqlType::Rowid,
     ];
+    if c.protocol_version() < 3 {
+        values[4] = Number::from(1).into();
+        values[5] = Number::from(-2).into();
+        types[4] = SqlType::Number;
+        types[5] = SqlType::Number;
+    }
     let binds: Vec<Bind> = values.iter().zip(&types).map(|(v, t)| Bind::typed(v.clone(), t.clone())).collect();
     c.execute("insert into oraclient_types values (1, :1, :2, :3, :4, :5, :6, :7, :8, :9, :10, :11, :12, :13)", &binds).unwrap();
     // Same again with every value NULL.
@@ -194,10 +218,12 @@ fn plsql_blocks() {
 #[test]
 fn cursors_from_plsql_and_queries() {
     let c = connect!();
-    let r = c.execute("begin open :c for select level n, 'row ' || level t from dual connect by level <= 250; end;", &[&Bind::out(SqlType::Cursor)]).unwrap();
+    // Without the outer query 9i ends such a query after the first fetch, for Oracle's client too.
+    let r = c.execute("begin open :c for select * from (select level n, 'row ' || level t from dual connect by level <= 250); end;", &[&Bind::out(SqlType::Cursor)]).unwrap();
     let cur: Cursor = r.out(0).unwrap();
     assert_eq!(cur.columns()[1].name, "T");
     let got: Vec<i64> = cur.rows().map(|r| r.unwrap().get(0).unwrap()).collect();
+    assert_eq!((got.len(), got.last()), (250, Some(&250)));
     assert_eq!(got, (1..=250).collect::<Vec<_>>());
     let row = c.query_row("select 7, cursor(select level l from dual connect by level < 4) from dual", &()).unwrap().unwrap();
     let nested: Cursor = row.get(1).unwrap();
@@ -245,7 +271,7 @@ fn large_objects() {
 #[test]
 fn temporary_lobs_and_files() {
     let c = connect!();
-    let count = || one::<i64>(&c, "select nvl(sum(cache_lobs + nocache_lobs), 0) from v$temporary_lobs where sid = sys_context('userenv', 'sid')");
+    let count = || one::<i64>(&c, &format!("select nvl(sum(cache_lobs + nocache_lobs), 0) from v$temporary_lobs where sid = ({SID})"));
     let t = c.create_temp_lob(&SqlType::Clob).unwrap();
     t.write_text(0, "temporär").unwrap();
     assert_eq!(count(), 1);
@@ -263,7 +289,11 @@ fn temporary_lobs_and_files() {
     copy.copy_from(&t, 3, 7, 0).unwrap();
     assert_eq!(copy.erase(1, 2).unwrap(), 2);
     assert_eq!(copy.read_to_string().unwrap(), "t  porätem");
-    assert!(copy.storage_limit().unwrap() > 1 << 40);
+    if c.protocol_version() < 3 {
+        assert!(copy.storage_limit().is_err());
+    } else {
+        assert!(copy.storage_limit().unwrap() > 1 << 40);
+    }
     // An 11.2 server goes on counting a temporary LOB that PL/SQL modified, even after it is freed.
     // Oracle's JDBC driver leaves the same remainder.
     drop((t, copy));
@@ -345,7 +375,7 @@ fn xml_values() {
 #[test]
 fn scrollable_cursor() {
     let c = connect!();
-    let mut r = c.prepare("select level from dual connect by level <= 100").query_scroll(&()).unwrap();
+    let mut r = c.prepare("select * from (select level from dual connect by level <= 100)").query_scroll(&()).unwrap();
     let mut at = |s| r.fetch(s).unwrap().map(|r| r.get::<i32>(0).unwrap());
     assert_eq!(at(Scroll::Last), Some(100));
     assert_eq!(at(Scroll::First), Some(1));
@@ -369,18 +399,19 @@ fn a_running_call_can_be_interrupted() {
         other.interrupt().unwrap();
     });
     let start = Instant::now();
-    let e = c.query("select count(*) from all_objects a, all_objects b, all_objects d", &()).and_then(|mut r| r.next().unwrap()).unwrap_err();
+    let e = work(&c).unwrap_err();
     assert_eq!(e.code(), Some(1013));
     assert!(start.elapsed() < Duration::from_secs(10));
     t.join().unwrap();
     assert_eq!(one::<i32>(&c, "select 5 from dual"), 5);
 }
 
-/// A server process that sleeps only notices urgent data, and since 12c not before it wakes up (Oracle's
-/// own client waits just as long).
+/// A server process that sleeps only notices urgent data, and on Windows or since 12c not before it wakes
+/// up (Oracle's own client waits just as long).
 #[test]
 fn a_waiting_call_can_be_interrupted() {
     let c = connect!();
+    let early = c.server_version()[0] < 12 && !one::<String>(&c, "select dbms_utility.port_string from dual").contains("WIN");
     for _ in 0..3 {
         let other = c.clone();
         let t = std::thread::spawn(move || {
@@ -390,7 +421,7 @@ fn a_waiting_call_can_be_interrupted() {
         let start = Instant::now();
         let e = c.execute("begin dbms_lock.sleep(4); end;", &()).unwrap_err();
         assert_eq!(e.code(), Some(1013));
-        if c.server_version()[0] < 12 {
+        if early {
             assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
         }
         t.join().unwrap();
@@ -463,9 +494,16 @@ fn session_attributes() {
     let c = connect!();
     c.set_client_info(ClientInfo { identifier: Some("ident".into()), module: Some("mod".into()), action: Some("act".into()), info: Some("inf".into()), ..Default::default() }).unwrap();
     let env = |k: &str| one::<Option<String>>(&c, &format!("select sys_context('userenv', '{k}') from dual"));
-    assert_eq!((env("client_identifier"), env("module"), env("action"), env("client_info")), (Some("ident".into()), Some("mod".into()), Some("act".into()), Some("inf".into())));
+    assert_eq!(env("client_identifier").as_deref(), Some("ident"));
+    if c.protocol_version() >= 3 {
+        assert_eq!((env("module"), env("action"), env("client_info")), (Some("mod".into()), Some("act".into()), Some("inf".into())));
+    }
     c.set_current_schema("OUTLN").unwrap();
     assert_eq!(env("current_schema").as_deref(), Some("OUTLN"));
+    if c.protocol_version() < 3 {
+        assert!(c.set_app_context("CLIENTCONTEXT", &[("COLOUR", Some("blue"))]).is_err());
+        return;
+    }
     c.set_app_context("CLIENTCONTEXT", &[("COLOUR", Some("blue"))]).unwrap();
     let ctx = || one::<Option<String>>(&c, "select sys_context('clientcontext', 'colour') from dual");
     assert_eq!(ctx().as_deref(), Some("blue"));
@@ -528,7 +566,8 @@ fn raw_queue() {
     c.commit().unwrap();
     let found = c.listen(&agents, Some(0)).unwrap().unwrap();
     assert!(found.address.ends_with(".ORACLIENT_RQ"), "{found:?}");
-    let got = q.dequeue(&DequeueOptions::no_wait()).unwrap().unwrap();
+    // To 9i, "next" continues the search that has just come to its end.
+    let got = q.dequeue(&DequeueOptions { navigation: oraclient::aq::Navigation::First, ..DequeueOptions::no_wait() }).unwrap().unwrap();
     assert_eq!((got.raw(), got.correlation.as_str(), got.priority, &got.id), (Some(&b"first"[..]), "c1", 3, &id));
     assert_eq!(q.dequeue(&DequeueOptions::no_wait()).unwrap().unwrap().raw().unwrap().len(), 20_000);
     c.commit().unwrap();
@@ -601,7 +640,7 @@ fn pooling() {
     let threads: Vec<_> = (0..8)
         .map(|_| {
             let p = p.clone();
-            std::thread::spawn(move || (0..5).map(|_| one::<i64>(&p.get().unwrap(), "select sys_context('userenv', 'sid') from dual")).collect::<Vec<_>>())
+            std::thread::spawn(move || (0..5).map(|_| one::<i64>(&p.get().unwrap(), SID)).collect::<Vec<_>>())
         })
         .collect();
     let mut sids: Vec<i64> = threads.into_iter().flat_map(|t| t.join().unwrap()).collect();
@@ -619,6 +658,10 @@ const EVENT_WAIT: Duration = Duration::from_secs(50);
 fn change_notification() {
     let c = connect!();
     let _t = Fixture::table(&c, "cqn", "id number, v varchar2(10)");
+    if c.protocol_version() < 4 {
+        assert!(matches!(c.subscribe_changes(&SubscribeOptions::default()), Err(oraclient::Error::Usage(_))));
+        return assert!(c.is_alive());
+    }
     c.execute("insert into oraclient_cqn values (1, 'a')", &()).unwrap();
     c.commit().unwrap();
     let s = c.subscribe_changes(&SubscribeOptions { rowids: true, timeout: 120, ..Default::default() }).unwrap();
@@ -712,7 +755,7 @@ fn a_timeout_keeps_the_session() {
     let sid = c.session_id();
     c.set_call_timeout(Some(Duration::from_millis(600))).unwrap();
     let start = Instant::now();
-    let e = c.query_row("select count(*) from all_objects a, all_objects b, all_objects d", &()).unwrap_err();
+    let e = work(&c).unwrap_err();
     assert!(e.code() == Some(3156) && !e.is_fatal(), "{e}");
     assert!(start.elapsed() < Duration::from_secs(5));
     assert!(c.is_alive());
@@ -738,6 +781,11 @@ fn database_operations_are_named() {
 fn native_encryption() {
     use oraclient::net::security::{Checksum::*, Encryption::*, Level, Security};
     let Some(cfg) = config() else { return };
+    let mut one = cfg.clone();
+    one.security = Some(Security { checksum: Level::Required, ..Default::default() });
+    if matches!(one.connect(), Err(e) if e.code() == Some(12645)) {
+        return eprintln!("skipped: the server's sqlnet.ora lacks a parameter; Oracle's client fails likewise");
+    }
     let all = [
         (Aes256, Sha1), (Aes192, Md5), (Aes128, Sha1), (TripleDes168, Sha1), (TripleDes112, Md5), (Rc4_256, Sha1),
         (Rc4_128, Md5), (Rc4_56, Sha1), (Rc4_40, Md5), (Des56, Sha1), (Des40, Md5),
@@ -795,7 +843,10 @@ fn any_data() {
     let _t = Fixture::new(&c, "create or replace type oraclient_at as object (x number, n varchar2(10))", "drop type oraclient_at force");
     let _s = Fixture::table(&c, "ad", "id number, a sys.anydata");
     let o = c.object_type("oraclient_at").unwrap().with_values(vec![5.into(), "fünf".into()]).unwrap();
-    let list = c.object_type("sys.odcinumberlist").unwrap().with_values(vec![1.into(), 2.into()]).unwrap();
+    let old = c.protocol_version() < 3;
+    let _l = old.then(|| Fixture::new(&c, "create or replace type oraclient_al as varray(5) of number", "drop type oraclient_al force"));
+    let list_type = if old { "SYSTEM.ORACLIENT_AL" } else { "SYS.ODCINUMBERLIST" };
+    let list = c.object_type(if old { "oraclient_al" } else { list_type }).unwrap().with_values(vec![1.into(), 2.into()]).unwrap();
     let ts = Timestamp::new(2020, 1, 2, 3, 4, 5, 6000).unwrap();
     let mut id = 0;
     for (v, name) in [
@@ -806,8 +857,11 @@ fn any_data() {
         (ts.into(), "SYS.TIMESTAMP"),
         ("y".repeat(3000).into(), "SYS.VARCHAR2"),
         (Value::Object(o), "SYSTEM.ORACLIENT_AT"),
-        (Value::Object(list), "SYS.ODCINUMBERLIST"),
+        (Value::Object(list), list_type),
     ] {
+        if old && name == "SYS.BINARY_DOUBLE" {
+            continue;
+        }
         id += 1;
         let a = c.any_data(v.clone()).unwrap();
         c.execute("insert into oraclient_ad values (:1, :2)", &params![id, Value::Object(a)]).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -897,7 +951,7 @@ fn failover() {
     }));
     let c = cfg.connect().unwrap();
     // A result set continues where it stopped, on a new session prepared by the callback.
-    let mut st = c.prepare("select level from dual connect by level <= :1");
+    let mut st = c.prepare("select * from (select level from dual connect by level <= :1)");
     let mut rows = st.fetch_size(10).query(&[35]).unwrap();
     let mut got: Vec<i64> = (0..15).map(|_| rows.next_row().unwrap().unwrap().get(0).unwrap()).collect();
     let before = c.session_id();
@@ -945,6 +999,15 @@ fn names_and_lossy_conversions() {
 }
 
 #[test]
+fn floating_point_binds() {
+    let c = connect!();
+    let r = c.query_row("select :a + 0, :b + 0, :c + 0 from dual", &params![5100.5f64, 0.25f32, None::<f64>]).unwrap().unwrap();
+    assert_eq!((r.get::<f64>(0).unwrap(), r.get::<f32>(1).unwrap(), r.get::<Option<f64>>(2).unwrap()), (5100.5, 0.25, None));
+    let r = c.execute("begin :o := :i * 2; end;", &named! { "o" => Bind::out(SqlType::BinaryDouble), "i" => 1.25 }).unwrap();
+    assert_eq!(r.out::<f64>("o").unwrap(), 2.5);
+}
+
+#[test]
 fn queue_notification() {
     let c = connect!();
     let _q = queue(&c, "NQ", "RAW");
@@ -957,7 +1020,9 @@ fn queue_notification() {
     match s.recv_timeout(EVENT_WAIT).unwrap() {
         Some(Event::Queue(e)) => {
             assert!(e.queue.contains("ORACLIENT_NQ"), "{e:?}");
-            assert_eq!((&e.message_id, &e.payload[..], e.correlation.as_str(), e.priority), (&id, &b"ping"[..], "c9", 4));
+            // 9i sends no contents of persistent messages.
+            let payload = if c.protocol_version() < 3 { &b""[..] } else { b"ping" };
+            assert_eq!((&e.message_id, &e.payload[..], e.correlation.as_str(), e.priority), (&id, payload, "c9", 4));
         }
         r => panic!("no queue event in time, got {r:?}"),
     }
@@ -967,6 +1032,10 @@ fn queue_notification() {
 #[test]
 fn query_change_notification() {
     let c = connect!();
+    // Since 11.1; older servers only watch whole tables.
+    if c.protocol_version() < 5 {
+        return;
+    }
     let _t = Fixture::table(&c, "qcn", "id number, v varchar2(10)");
     c.execute("insert into oraclient_qcn values (1, 'a')", &()).unwrap();
     c.commit().unwrap();
@@ -992,10 +1061,33 @@ fn query_change_notification() {
 #[test]
 fn encoding_is_negotiated() {
     let Some(mut cfg) = config() else { return };
-    for e in [Encoding::Universal, Encoding::Native] {
+    // The server takes its own format from all that exist, and none of a machine unlike it.
+    cfg.encoding = Encoding::Any;
+    let own = cfg.connect().unwrap().representations().unwrap();
+    assert_ne!(own, Representations::default());
+    // The client's format is accepted in full only by a server on such a machine.
+    let same = own == Layout::X86_64.into();
+    for (e, agreed) in [(Encoding::Universal, true), (Encoding::Native, same)] {
         cfg.encoding = e;
-        assert_eq!(cfg.connect().unwrap().encoding().unwrap(), e);
+        assert_eq!(cfg.connect().unwrap().encoding().unwrap() == e, agreed, "{own:?}");
     }
+    // Logging on takes long, so a few at a time.
+    std::thread::scope(|threads| {
+        for pointer in [2, 4, 8, 16] {
+            let mut cfg = cfg.clone();
+            threads.spawn(move || {
+                for order in [ByteOrder::Little, ByteOrder::Big, ByteOrder::Middle] {
+                    let l = Layout { order, pointer };
+                    cfg.encoding = Encoding::Fixed(l);
+                    let c = cfg.connect().unwrap();
+                    let (got, all) = (c.representations().unwrap(), Representations::from(l));
+                    assert_eq!(got.ub4, all.ub4.filter(|_| all.ub4 == own.ub4), "{l:?}");
+                    assert_eq!(got.pointer, all.pointer.filter(|_| all.pointer == own.pointer), "{l:?}");
+                    assert_eq!(c.query_row("select 70000 from dual", &()).unwrap().unwrap().get::<i64>(0).unwrap(), 70000, "{l:?}");
+                }
+            });
+        }
+    });
 }
 
 #[test]
@@ -1041,18 +1133,23 @@ fn buffered_messages_and_tags() {
     let c = cfg.connect().unwrap();
     let _q = queue(&c, "BQ", "RAW");
     let q = c.raw_queue("ORACLIENT_BQ");
+    if c.protocol_version() < 4 {
+        return eprintln!("skipped: buffered messages need 10.2");
+    }
     let e = EnqueueOptions { buffered: true, visibility: Visibility::Immediate, ..Default::default() };
     q.enqueue(&Message::new(&b"fleeting"[..]), &e).unwrap();
     let d = DequeueOptions { delivery: Delivery::Buffered, visibility: Visibility::Immediate, ..DequeueOptions::no_wait() };
     let m = q.dequeue(&d).unwrap().unwrap();
-    assert_eq!((m.raw(), m.buffered), (Some(&b"fleeting"[..]), true));
+    // 10.2.0.1 hands the content out to PL/SQL only.
+    let raw = if c.protocol_version() < 5 { &b""[..] } else { b"fleeting" };
+    assert_eq!((m.raw(), m.buffered), (Some(raw), true));
     let p = PoolConfig::new(cfg, 2, 2).build().unwrap();
     let mut s = p.get().unwrap();
     s.set_tag("german");
-    let sid: i64 = one(&s, "select sys_context('userenv', 'sid') from dual");
+    let sid: i64 = one(&s, SID);
     drop(s);
     let again = p.get_with(&Acquire { tag: "german".into(), ..Default::default() }).unwrap();
-    assert_eq!(one::<i64>(&again, "select sys_context('userenv', 'sid') from dual"), sid);
+    assert_eq!(one::<i64>(&again, SID), sid);
 }
 
 #[test]

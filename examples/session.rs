@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 fn main() -> Result<()> {
     let c = common::connect()?;
     c.set_client_info(ClientInfo { module: Some("demo".into()), action: Some("wait".into()), ..Default::default() })?;
-    println!("{:?}", c.query_row("select sys_context('userenv', 'module') m from dual", &())?.unwrap().get::<String>("m")?);
+    println!("{:?}", c.query_row("select sys_context('userenv', 'module') m from dual", &())?.unwrap().get::<Option<String>>("m")?);
 
     let watcher = c.clone();
     let t = std::thread::spawn(move || {

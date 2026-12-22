@@ -7,7 +7,7 @@ use crate::net::security::{Checksum, Encryption, Security};
 use crate::net::{ClientId, Interrupter, Options, Session, TlsOptions};
 use crate::rpc::{mode, msg, op, ClientInfo, Core, Logon};
 use crate::statement::{Executed, Params, Parsing, Row, Rows, Statement};
-use crate::ttc::codec::{Encoding, Read as _};
+use crate::ttc::codec::{Encoding, Read as _, Representations};
 use crate::types::object::{Attribute, Object, ObjectType, TypeKind};
 use crate::types::value::{Charsets, SqlType, Value};
 use crate::Column;
@@ -132,7 +132,7 @@ pub struct Config {
     /// Connection class for database resident connection pooling.
     pub connection_class: String,
     pub purity: Purity,
-    /// Representation of integers to ask for. The server may still choose the universal one, see
+    /// Representation of integers and pointers to ask for. The server may still choose the universal one, see
     /// [`Connection::encoding`].
     pub encoding: Encoding,
     /// Reconnects when the session is lost. Overrides `FAILOVER_MODE` of the connect descriptor.
@@ -330,10 +330,19 @@ impl Connection {
         if let Some(s) = &config.security {
             settings.security = s.clone();
         }
-        let options = Options { timeout: config.connect_timeout, settings, disable_oob: config.disable_oob, tls: config.tls.clone() };
-        let (mut net, description) = Session::connect(&descs, &client_id(&config.program), &options)?;
-        net.set_timeout(description.connect_timeout.or(options.settings.connect_timeout).or(config.connect_timeout))?;
-        let mut core = Core::new(net, config.encoding)?;
+        let mut options = Options { timeout: config.connect_timeout, settings, disable_oob: config.disable_oob, tls: config.tls.clone() };
+        let start = |options: &Options| -> Result<(Core, Description)> {
+            let (mut net, description) = Session::connect(&descs, &client_id(&config.program), options)?;
+            net.set_timeout(description.connect_timeout.or(options.settings.connect_timeout).or(config.connect_timeout))?;
+            Ok((Core::new(net, config.encoding)?, description))
+        };
+        let (mut core, mut description) = start(&options)?;
+        if core.net.uses_urgent_data() && core.caps.banner.contains("WIN") {
+            // 9i on Windows agrees to urgent data, but then notices no interrupt at all.
+            options.disable_oob = true;
+            drop(core);
+            (core, description) = start(&options)?;
+        }
         let mut logon = config.logon(&description)?;
         if let Some(t) = &config.token {
             if !core.net.is_tls() {
@@ -389,7 +398,7 @@ impl Connection {
         c.closed_cursors.extend(g.cursors);
         if !g.lobs.is_empty() && !c.is_dead() {
             let p = crate::lob::free_temporaries(&c, &g.lobs)?;
-            c.piggybacks.push(p);
+            c.piggybacks.extend(p);
         }
         Ok(c)
     }
@@ -435,9 +444,13 @@ impl Connection {
     pub(crate) fn same_session(&self, o: &Connection) -> bool {
         Arc::ptr_eq(&self.0, &o.0)
     }
-    /// Representation of integers in this session's messages.
+    /// Representation of integers and pointers in this session's messages.
     pub fn encoding(&self) -> Result<Encoding> {
-        Ok(self.lock()?.net.wire.encoding)
+        Ok(self.representations()?.encoding())
+    }
+    /// The same for each type: the server may accept a machine's integers but not its pointers.
+    pub fn representations(&self) -> Result<Representations> {
+        Ok(self.lock()?.net.wire.reps)
     }
     /// Character sets of the database: ordinary and national.
     pub(crate) fn charsets(&self) -> Charsets {
@@ -541,7 +554,7 @@ impl Connection {
 
     /// Checks that the server responds.
     pub fn ping(&self) -> Result<()> {
-        self.lock()?.simple(op::PING, &[]).map(drop)
+        self.lock()?.ping()
     }
     /// Interrupts the call running in another thread; it fails with ORA-01013, even if the server has
     /// just completed it (servers up to 11.2 then report ORA-03111). Does nothing when no call is running.
@@ -574,6 +587,8 @@ impl Connection {
         c.change_password(&user, old, new)
     }
     /// Sets attributes visible in `V$SESSION` with the next call. `None` leaves a value unchanged.
+    ///
+    /// 9i only learns the identifier this way, as from Oracle's client. For the rest call `DBMS_APPLICATION_INFO` there.
     pub fn set_client_info(&self, i: ClientInfo) -> Result<()> {
         let mut c = self.lock()?;
         let old = c.client_info.take().unwrap_or_default();
@@ -588,15 +603,22 @@ impl Connection {
     }
     /// Sets the schema used for unqualified names.
     pub fn set_current_schema(&self, schema: &str) -> Result<()> {
+        if self.protocol_version() < 3 {
+            // 9i has no call for this.
+            return self.execute(&format!("alter session set current_schema = \"{}\"", schema.replace('"', "")), &()).map(drop);
+        }
         let mut c = self.lock()?;
         let mut w = c.writer();
         c.builder(op::SET_SCHEMA)?.text("scsschema", "scsschemal", schema.as_bytes()).encode(&mut w)?;
         c.piggybacks.push((op::SET_SCHEMA, w.buf));
-        c.simple(op::PING, &[]).map(drop)
+        c.ping()
     }
     /// Sets or clears an attribute of the `CLIENTCONTEXT` application context namespace.
     pub fn set_app_context(&self, namespace: &str, attributes: &[(&str, Option<&str>)]) -> Result<()> {
         let mut c = self.lock()?;
+        if c.ver < 3 {
+            return Err(Error::Usage("the server has no client contexts; they need 10g".into()));
+        }
         let mut kv = c.writer();
         for (k, v) in attributes {
             kv.key_value(k.as_bytes(), v.unwrap_or("").as_bytes(), 0);
@@ -609,15 +631,18 @@ impl Connection {
             .int("kvanfl", 1)
             .encode(&mut w)?;
         c.piggybacks.push((op::APP_CONTEXT, w.buf));
-        c.simple(op::PING, &[]).map(drop)
+        c.ping()
     }
     /// Removes every attribute of a namespace set by [`Connection::set_app_context`].
     pub fn clear_app_context(&self, namespace: &str) -> Result<()> {
         let mut c = self.lock()?;
+        if c.ver < 3 {
+            return Err(Error::Usage("the server has no client contexts; they need 10g".into()));
+        }
         let mut w = c.writer();
         c.builder(op::APP_CONTEXT)?.text("kvansp", "kvanspl", namespace.as_bytes()).int("kvanfl", 2).encode(&mut w)?;
         c.piggybacks.push((op::APP_CONTEXT, w.buf));
-        c.simple(op::PING, &[]).map(drop)
+        c.ping()
     }
 
     /// Banner such as `Oracle Database 11g Enterprise Edition Release 11.2.0.4.0`.
@@ -644,6 +669,14 @@ impl Connection {
     /// Negotiated protocol field version.
     pub fn protocol_version(&self) -> u8 {
         self.0.core.lock().unwrap_or_else(|e| e.into_inner()).ver
+    }
+    /// Byte order of the server's machine, as far as its messages show it.
+    pub(crate) fn server_is_little_endian(&self) -> bool {
+        let c = self.0.core.lock().unwrap_or_else(|e| e.into_inner());
+        match c.net.wire.reps.ub4 {
+            Some(o) => o == crate::ttc::codec::ByteOrder::Little,
+            None => ["IBMPC", "86", "Alpha", "VMS"].iter().any(|s| c.caps.banner.contains(s)),
+        }
     }
     /// A property reported at logon, e.g. `AUTH_SC_SERVICE_NAME`, `AUTH_SESSION_ID`.
     pub fn property(&self, key: &str) -> Option<String> {

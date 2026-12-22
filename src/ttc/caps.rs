@@ -1,5 +1,5 @@
 //! Protocol and datatype negotiation.
-use super::codec::{Encoding, Read, Wire, Writer};
+use super::codec::{ByteOrder, Encoding, Layout, Read, Representations, Wire, Writer};
 use crate::error::{Error, Result};
 
 /// Database character set ids the client handles itself.
@@ -24,6 +24,9 @@ const CLIENT_CCAPS: [u8; 43] = [
 ];
 /// Element 6, bit 2: values of 32767 bytes.
 const CLIENT_RCAPS: [u8; 7] = [2, 1, 0, 0, 0, 0, 4];
+
+/// Element 4: the logon protocols of 9i and before.
+const LOGON_O3: u8 = 5;
 
 /// What the server said about itself.
 #[derive(Debug, Clone, Default)]
@@ -105,15 +108,56 @@ fn datatypes() -> Vec<(u16, Option<(u16, u16)>)> {
     v
 }
 
-/// Integer and pointer types, UB2 to PTRW, with their representation on a little-endian 64-bit machine.
-const NATIVE_REPS: [(u16, u16); 9] = [(25, 0x18), (26, 0x19), (27, 0x0a), (28, 0x16), (29, 0x17), (30, 0x17), (31, 0x19), (32, 0x0c), (33, 0x0c)];
+/// Structures of calls and replies that only servers with one-byte type numbers (up to 9i) ask about,
+/// as ranges. Newer ones use numbers from 290.
+const OLD_STRUCTURES: [(u16, u16); 24] = [
+    (34, 38), (42, 57), (59, 67), (71, 73), (75, 75), (77, 90), (92, 93), (98, 99), (103, 103), (107, 107), (124, 135), (137, 145), (148, 151), (157, 171),
+    (173, 177), (193, 194), (198, 207), (210, 230), (234, 240), (242, 246), (253, 254), (58, 58), (121, 123), (147, 147),
+];
+/// Older structures to use where the server lacks the one of the first number.
+const OLD_FALLBACKS: [(u16, u16); 12] =
+    [(124, 66), (148, 37), (194, 37), (202, 159), (203, 160), (204, 162), (205, 163), (206, 177), (207, 34), (211, 171), (227, 107), (39, 93)];
 
-fn native_rep(t: u16) -> Option<u16> {
-    NATIVE_REPS.iter().find(|r| r.0 == t).map(|r| r.1)
+/// Integer and pointer types.
+mod ty {
+    pub const UB2: u16 = 25;
+    pub const UB4: u16 = 26;
+    pub const SB1: u16 = 27;
+    pub const SB2: u16 = 28;
+    pub const SB4: u16 = 29;
+    pub const SWORD: u16 = 30;
+    pub const UWORD: u16 = 31;
+    /// Pointer to bytes.
+    pub const PTRB: u16 = 32;
+    /// Pointer to words.
+    pub const PTRW: u16 = 33;
 }
 
-/// Builds the datatype negotiation request. For the native encoding, the universal one is offered as
-/// the second choice.
+/// Code of the representation that a type has on a machine; `None` for all but integers and pointers.
+fn fixed_rep(t: u16, l: Layout) -> Option<u16> {
+    let by_order = |little, big, middle| match l.order {
+        ByteOrder::Little => little,
+        ByteOrder::Big => big,
+        ByteOrder::Middle => middle,
+    };
+    Some(match t {
+        ty::SB1 => 10,
+        ty::SB2 => by_order(22, 26, 22),
+        ty::SB4 | ty::SWORD => by_order(23, 27, 30),
+        ty::UB2 => by_order(24, 28, 24),
+        ty::UB4 | ty::UWORD => by_order(25, 29, 31),
+        ty::PTRB | ty::PTRW => match l.pointer {
+            2 => 11,
+            4 => 10,
+            8 => 12,
+            16 => 13,
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
+/// Builds the datatype negotiation request. Fixed-size representations are offered before the universal one.
 pub fn datatype_request(s: &ServerCaps, enc: Encoding) -> Vec<u8> {
     let mut cc = CLIENT_CCAPS;
     let mut rc = CLIENT_RCAPS;
@@ -126,13 +170,18 @@ pub fn datatype_request(s: &ServerCaps, enc: Encoding) -> Vec<u8> {
     }
     if cap(&s.compile, 37) & 2 == 0 {
         cc[37] &= !2;
-        rc[1] &= !1;
     }
+    // Older servers know only the logon with a DES key. To newer ones it is not offered, as it is weak.
+    if s.field_version() < 3 {
+        cc[4] |= LOGON_O3;
+    }
+    let layouts = enc.layouts();
     let mut w = Writer::new();
+    // Flags: multi-byte characters, and text has length bytes.
     w.u8(2).u16le(AL32UTF8).u16le(AL32UTF8).u8(3);
     w.u8(cc.len() as u8).raw(&cc).u8(rc.len() as u8).raw(&rc);
     if rc[1] & 1 != 0 {
-        w.raw(&[0x80, 0, 0, 0, 60, 60, 0x80, 0, 0, 0, 0]);
+        w.raw(&[0x80, 0, 0, 0, 60, 60, 60, 0x80, 0, 0, 0]);
         if cc[37] & 2 != 0 {
             w.raw(&[0; 4]);
         }
@@ -144,18 +193,33 @@ pub fn datatype_request(s: &ServerCaps, enc: Encoding) -> Vec<u8> {
             w.u8(v as u8);
         }
     };
-    for (t, c) in datatypes() {
-        if !wide && t > 255 {
-            continue;
+    let mut types = datatypes();
+    if !wide {
+        let old = |t: u16| OLD_STRUCTURES.iter().any(|&(a, b)| (a..=b).contains(&t));
+        types.retain(|x| x.0 < 256 && !old(x.0));
+        types.extend((1..256).filter(|&t| old(t)).map(|t| (t, Some((t, 1)))));
+        // Dates and intervals as they are in PL/SQL become those of SQL.
+        for x in types.iter_mut().filter(|x| (185..=190).contains(&x.0)) {
+            x.1 = Some((x.0 - 7, 1));
         }
+    }
+    for (t, c) in types {
         put(t);
         if let Some((conv, rep)) = c {
-            if let Some(native) = native_rep(t).filter(|_| enc == Encoding::Native) {
-                put(conv);
-                put(native);
+            let mut offered = vec![];
+            for r in layouts.iter().filter_map(|&l| fixed_rep(t, l)) {
+                if !offered.contains(&r) {
+                    put(conv);
+                    put(r);
+                    offered.push(r);
+                }
             }
             put(conv);
             put(rep);
+            if let Some(&(_, older)) = OLD_FALLBACKS.iter().find(|x| !wide && x.0 == t) {
+                put(older);
+                put(1);
+            }
         }
         put(0);
     }
@@ -163,31 +227,64 @@ pub fn datatype_request(s: &ServerCaps, enc: Encoding) -> Vec<u8> {
     w.buf
 }
 
-/// Reads the datatype reply, after its message code, and returns the encoding the server chose.
-pub fn read_datatypes(r: &mut impl Read, s: &ServerCaps) -> Result<Wire> {
-    if cap(&s.runtime, 1) & 1 != 0 && cap(&s.compile, 37) & 2 != 0 {
-        r.bytes(15)?;
+/// Reads the datatype reply, after its message code, and returns what the server chose from the
+/// representations offered with `enc`.
+pub fn read_datatypes(r: &mut impl Read, s: &ServerCaps, enc: Encoding) -> Result<Wire> {
+    if cap(&s.runtime, 1) & 1 != 0 {
+        r.bytes(if cap(&s.compile, 37) & 2 != 0 { 15 } else { 11 })?;
     }
     let wide = cap(&s.compile, 27) != 0;
-    let mut native = 0;
+    let layouts = enc.layouts();
+    // Per type the layout chosen, `None` for the universal form.
+    let mut chosen: [Option<Layout>; 9] = [None; 9];
     loop {
         let mut get = || if wide { r.u16be() } else { r.u8().map(u16::from) };
         let t = get()?;
         if t == 0 {
             break;
         }
-        if get()? != 0 {
-            let rep = get()?;
-            native += (native_rep(t) == Some(rep)) as usize;
-            get()?;
+        // Pairs of type and representation, normally one; none if the server does not have the type.
+        let (mut reps, mut any) = (None, false);
+        let mut universal = false;
+        let mut last = 0;
+        while get()? != 0 {
+            last = get()?;
+            any = true;
+            universal |= last == 1;
+            reps = reps.or_else(|| layouts.iter().copied().find(|&l| fixed_rep(t, l) == Some(last)));
+        }
+        if (ty::UB2..=ty::PTRW).contains(&t) && !layouts.is_empty() {
+            if any && reps.is_none() && !universal {
+                return Err(Error::proto(format!("the server chose representation {last} for type {t}, which was not offered")));
+            }
+            chosen[(t - ty::UB2) as usize] = reps;
         }
     }
-    match native {
-        0 => Ok(Encoding::Universal),
-        n if n == NATIVE_REPS.len() => Ok(Encoding::Native),
-        _ => Err(Error::proto("the server accepts only some native integers; connect with the universal encoding")),
-    }
-    .map(|encoding| Wire { encoding, big_chunks: cap(&s.compile, 37) & TTC3_BIG_CHUNKS != 0 })
+    let of = |t: u16| chosen[(t - ty::UB2) as usize];
+    let same = |a: u16, b: u16| -> Result<()> {
+        // Compared as if both were of type `a`: signed and unsigned have different codes.
+        let rep = |t| of(t).and_then(|l| fixed_rep(a, l));
+        if rep(a) == rep(b) {
+            return Ok(());
+        }
+        Err(Error::proto(format!("the server has different representations for types {a} and {b}; connect with the universal encoding")))
+    };
+    // Calls and replies are written without distinguishing these. On one machine they are always the same.
+    same(ty::UB2, ty::SB2)?;
+    same(ty::UB4, ty::SB4)?;
+    same(ty::SB4, ty::SWORD)?;
+    same(ty::UB4, ty::UWORD)?;
+    same(ty::PTRB, ty::PTRW)?;
+    let full = |t| of(t).map(Representations::from);
+    let reps = Representations {
+        sb1: of(ty::SB1).is_some(),
+        ub2: full(ty::UB2).and_then(|r| r.ub2),
+        sb2: full(ty::SB2).and_then(|r| r.sb2),
+        ub4: full(ty::UB4).and_then(|r| r.ub4),
+        sb4: full(ty::SB4).and_then(|r| r.sb4),
+        pointer: of(ty::PTRB).map(|l| l.pointer),
+    };
+    Ok(Wire { reps, big_chunks: cap(&s.compile, 37) & TTC3_BIG_CHUNKS != 0 })
 }
 
 /// Builds server-side replies, for tests against a scripted server.
@@ -223,7 +320,7 @@ mod tests {
             let m = datatype_request(&s, Encoding::Universal);
             // Skip code, charsets, flags and capabilities: the rest has the shape of a reply.
             let mut r = Slice(&m[6 + 1 + CLIENT_CCAPS.len() + 1 + CLIENT_RCAPS.len()..]);
-            assert_eq!(read_datatypes(&mut r, &s).unwrap().encoding, Encoding::Universal);
+            assert_eq!(read_datatypes(&mut r, &s, Encoding::Universal).unwrap().reps.encoding(), Encoding::Universal);
             assert!(r.0.is_empty());
         }
     }
@@ -234,16 +331,51 @@ mod tests {
         let m = datatype_request(&s, Encoding::Native);
         // UB2 with both representations.
         assert!(m.windows(12).any(|w| w == [0, 25, 0, 25, 0, 0x18, 0, 25, 0, 1, 0, 0]));
-        let reply = |n: usize| {
+        // A server that has the given layout for some types.
+        let reply = |enc, server: Layout, has: &dyn Fn(u16) -> bool| {
             let mut w = Writer::new();
-            for (i, (t, rep)) in NATIVE_REPS.into_iter().enumerate() {
-                w.u16be(t).u16be(t).u16be(if i < n { rep } else { 1 }).u16be(0);
+            for t in ty::UB2..=ty::PTRW {
+                w.u16be(t).u16be(t).u16be(fixed_rep(t, server).filter(|_| has(t)).unwrap_or(1)).u16be(0);
             }
             w.u16be(0);
-            read_datatypes(&mut Slice(&w.buf), &s)
+            read_datatypes(&mut Slice(&w.buf), &s, enc).map(|w| w.reps)
         };
-        assert_eq!((reply(9).unwrap().encoding, reply(0).unwrap().encoding), (Encoding::Native, Encoding::Universal));
-        assert!(reply(3).is_err());
+        let x86 = Layout::X86_64;
+        let agreed = |enc, server, has: &dyn Fn(u16) -> bool| reply(enc, server, has).unwrap().encoding();
+        assert_eq!(agreed(Encoding::Native, x86, &|_| true), Encoding::Native);
+        assert_eq!(agreed(Encoding::Native, x86, &|_| false), Encoding::Universal);
+        // Integers in common, but not pointers.
+        let r = reply(Encoding::Native, x86, &|t| t < ty::PTRB).unwrap();
+        assert_eq!(r, Representations { pointer: None, ..x86.into() });
+        // Not offered.
+        let sparc = Layout { order: ByteOrder::Big, pointer: 8 };
+        assert!(reply(Encoding::Native, sparc, &|_| true).is_err());
+        // Two bytes in common, but not four.
+        let r = reply(Encoding::Native, x86, &|t| [ty::UB2, ty::SB2].contains(&t)).unwrap();
+        assert_eq!(r, Representations { ub2: Some(ByteOrder::Little), sb2: Some(ByteOrder::Little), ..Default::default() });
+        // SWORD differs from SB4, signed from unsigned.
+        for odd in [ty::SWORD, ty::UWORD, ty::SB2, ty::SB4, ty::PTRW] {
+            assert!(reply(Encoding::Native, x86, &|t| t != odd).is_err(), "{odd}");
+        }
+        for l in Encoding::Any.layouts() {
+            for enc in [Encoding::Any, Encoding::Fixed(l)] {
+                assert_eq!(reply(enc, l, &|_| true).unwrap(), l.into(), "{l:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn all_layouts_are_offered_once() {
+        let s = ServerCaps { compile: vec![1; 40], runtime: vec![2, 0], ..Default::default() };
+        let m = datatype_request(&s, Encoding::Any);
+        for (t, reps) in [(25, &[24, 28, 1][..]), (26, &[25, 29, 31, 1]), (27, &[10, 1]), (28, &[22, 26, 1]), (30, &[23, 27, 30, 1]), (33, &[12, 10, 11, 13, 1])] {
+            let mut want = vec![0, t];
+            reps.iter().for_each(|&r| want.extend([0, t, 0, r]));
+            want.extend([0, 0]);
+            assert!(m.windows(want.len()).any(|w| w == want), "type {t}");
+        }
+        // Read as a reply, the list means the first choice.
+        assert_eq!(read_datatypes(&mut Slice(&m[6 + 1 + CLIENT_CCAPS.len() + 1 + CLIENT_RCAPS.len()..]), &s, Encoding::Any).unwrap().reps.encoding(), Encoding::Native);
     }
 
     #[test]
@@ -252,6 +384,18 @@ mod tests {
         let m = datatype_request(&s, Encoding::Universal);
         let list = &m[8 + CLIENT_CCAPS.len() + CLIENT_RCAPS.len()..];
         assert_eq!(&list[..4], &[1, 1, 1, 0]);
-        read_datatypes(&mut Slice(list), &s).unwrap();
+        read_datatypes(&mut Slice(list), &s, Encoding::Universal).unwrap();
+        // The structures of 9i, some with an older one as second choice.
+        for want in [&[34, 34, 1, 0][..], &[124, 124, 1, 66, 1, 0], &[37, 37, 1, 0], &[185, 178, 1, 0]] {
+            assert!(list.windows(want.len()).any(|w| w == want), "{want:?}");
+        }
+        // Its logon is only announced to servers that have no other.
+        let caps = |field_version: u8| {
+            let mut compile = vec![1; 40];
+            compile[7] = field_version;
+            datatype_request(&ServerCaps { compile, ..Default::default() }, Encoding::Universal)[7 + 4]
+        };
+        assert_eq!(caps(2), caps(4) | LOGON_O3);
+        assert_ne!(caps(2), caps(4));
     }
 }

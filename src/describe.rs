@@ -54,6 +54,7 @@ pub struct Argument {
     pub data_type: String,
     /// `IN`, `OUT` or `IN/OUT`.
     pub mode: String,
+    /// Always false before 11.1, which does not tell.
     pub has_default: bool,
 }
 
@@ -195,10 +196,13 @@ impl Connection {
     fn subprograms(&self, owner: &str, package: Option<&str>, name: Option<&str>) -> Result<Vec<Subprogram>> {
         let mut out: Vec<Subprogram> = vec![];
         // ALL_ARGUMENTS has a row without a type for subprograms that take no arguments.
+        let defaulted = if self.protocol_version() < 5 { "null" } else { "defaulted" };
         let rows = self.query(
-            "select object_name, overload, argument_name, nvl(type_name, data_type), in_out, defaulted from all_arguments \
-             where owner = :o and nvl(package_name, ' ') = nvl(:p, ' ') and object_name = nvl(:n, object_name) and data_level = 0 \
-             order by object_name, to_number(overload), position",
+            &format!(
+                "select object_name, overload, argument_name, nvl(type_name, data_type), in_out, {defaulted} from all_arguments \
+                 where owner = :o and nvl(package_name, ' ') = nvl(:p, ' ') and object_name = nvl(:n, object_name) and data_level = 0 \
+                 order by object_name, to_number(overload), position"
+            ),
             &(owner, package, name),
         )?;
         for r in rows {

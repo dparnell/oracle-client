@@ -1,7 +1,7 @@
 //! Schema-driven encoding of native calls.
 //!
 //! Every call is a flat list of [`Field`]s. Scalars go inline; pointers go as a presence byte and
-//! their data follows the block. In the native encoding the presence byte is an eight-byte pointer. [`CallBuilder`] implements exactly that rule, so any function in
+//! their data follows the block. In the encodings of machines it is a whole pointer instead of a byte. [`CallBuilder`] implements exactly that rule, so any function in
 //! [`table`] can be issued without hand-written marshalling.
 pub mod table;
 
@@ -134,7 +134,8 @@ impl CallBuilder {
                     match f.ty {
                         Ty::Ub1 => w.u8(v as u8),
                         Ty::Sb1 => w.sb1(v as i8),
-                        Ty::Ub2 | Ty::Sb2 => w.ub2(v as u16),
+                        Ty::Ub2 => w.ub2(v as u16),
+                        Ty::Sb2 => w.sb2(v as i16),
                         Ty::Sb4 | Ty::Sword => w.sb4(v as i32),
                         Ty::Ub4 | Ty::Uword => w.ub4(v as u32),
                         Ty::Ub8 => w.ub8(v as u64),

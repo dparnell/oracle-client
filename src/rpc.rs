@@ -144,6 +144,9 @@ pub struct ClientInfo {
     pub operation: Option<String>,
 }
 
+/// Keyword of the client identifier before 10g.
+const CLIENT_IDENTIFIER: u16 = 278;
+
 pub struct Core {
     pub net: Session,
     pub caps: ServerCaps,
@@ -152,7 +155,7 @@ pub struct Core {
     seq: u8,
     pub props: HashMap<String, String>,
     /// Shared secret from the logon, protecting later password changes.
-    key: Vec<u8>,
+    key: Option<auth::Key>,
     pub user: String,
     /// Logical transaction id announced last, for Transaction Guard.
     pub ltxid: Vec<u8>,
@@ -184,14 +187,14 @@ impl Core {
         let caps = caps::read_protocol(&mut net)?;
         net.send(&caps::datatype_request(&caps, enc))?;
         expect(&mut net, msg::DATATYPES)?;
-        net.wire = caps::read_datatypes(&mut net, &caps)?;
+        net.wire = caps::read_datatypes(&mut net, &caps, enc)?;
         Ok(Core {
             ver: caps.field_version(),
             net,
             caps,
             seq: 0,
             props: HashMap::new(),
-            key: vec![],
+            key: None,
             user: String::new(),
             ltxid: vec![],
             closed_cursors: vec![],
@@ -227,7 +230,14 @@ impl Core {
             self.header(w, msg::PIGGYBACK, op::CLOSE_CURSORS);
             self.builder(op::CLOSE_CURSORS)?.ub4s("ccacsn", "ccacnl", &closed).encode(w)?;
         }
-        if let Some(i) = self.client_info.take() {
+        let info = self.client_info.take();
+        if self.ver < 3 {
+            if let Some(id) = info.and_then(|i| i.identifier) {
+                self.header(w, msg::PIGGYBACK, op::CLIENT_INFO);
+                let id = self.writer().keyword(id.as_bytes(), &[], CLIENT_IDENTIFIER).buf.clone();
+                self.builder(op::CLIENT_INFO)?.data("cidnam", id).out("cidser").encode(w)?;
+            }
+        } else if let Some(i) = info {
             self.header(w, msg::PIGGYBACK, op::CLIENT_INFO);
             let mut b = self.builder(op::CLIENT_INFO)?;
             let mut flags = 0;
@@ -257,6 +267,12 @@ impl Core {
     /// Issues a call without interesting reply parameters and checks its status.
     pub fn simple(&mut self, op: u8, body: &[u8]) -> Result<End> {
         self.rpc(op, body, &mut |_, _| Ok(false))?.check()
+    }
+
+    /// Asks for a sign of life. 9i does not know this call, but that it says so is one.
+    pub fn ping(&mut self) -> Result<()> {
+        let end = self.rpc(op::PING, &[], &mut |_, _| Ok(false))?;
+        if self.ver < 3 && end.code == 1010 { Ok(()) } else { end.check().map(drop) }
     }
 
     /// Issues a call and processes the whole reply.
@@ -506,7 +522,11 @@ impl Core {
         }
         let a = auth::respond(&ch, &l.user, &l.password)?;
         let mut mode = mode | mode::WITH_PASSWORD;
-        let mut kv: Vec<(&'static str, Vec<u8>, u32)> = vec![("AUTH_SESSKEY", a.session_key.into_bytes(), 1), ("AUTH_PASSWORD", a.password.into_bytes(), 0)];
+        let mut kv: Vec<(&'static str, Vec<u8>, u32)> = vec![];
+        if let Some(k) = a.session_key {
+            kv.push(("AUTH_SESSKEY", k.into_bytes(), 1));
+        }
+        kv.push(("AUTH_PASSWORD", a.password.into_bytes(), 0));
         if let Some(s) = a.speedy_key {
             kv.push(("AUTH_PBKDF2_SPEEDY_KEY", s.into_bytes(), 0));
         }
@@ -518,13 +538,19 @@ impl Core {
     }
 
     /// Sends the credentials together with the settings of the new session.
-    fn authenticate(&mut self, l: &Logon, mode: u32, mut kv: Vec<(&'static str, Vec<u8>, u32)>, mut ident: Vec<(&'static str, Vec<u8>, u32)>, key: Option<Vec<u8>>) -> Result<()> {
+    fn authenticate(&mut self, l: &Logon, mode: u32, mut kv: Vec<(&'static str, Vec<u8>, u32)>, mut ident: Vec<(&'static str, Vec<u8>, u32)>, key: Option<auth::Key>) -> Result<()> {
         if let Some(c) = &l.proxy_client {
             kv.push(("PROXY_CLIENT_NAME", c.clone().into_bytes(), 0));
         }
         kv.extend(l.roles.iter().map(|r| ("INITIAL_CLIENT_ROLE", r.clone().into_bytes(), 0)));
         kv.append(&mut ident);
         kv.push(("AUTH_ACL", b"8800".to_vec(), 0));
+        // Without names for the client's side, 10g and older refuse global transactions.
+        if self.ver < 5 {
+            for k in ["AUTH_INTERNALNAME\0", "AUTH_EXTERNALNAME\0"] {
+                kv.push((k, b"oraclient".to_vec(), 0));
+            }
+        }
         if !l.alter_session.is_empty() {
             kv.push(("AUTH_ALTER_SESSION", format!("{}\0", l.alter_session).into_bytes(), 1));
         }
@@ -551,18 +577,18 @@ impl Core {
             }
         }
         self.props = r.into_iter().map(|(k, v)| (k, String::from_utf8_lossy(&v.0).trim_end_matches('\0').to_string())).collect();
-        self.key = key.unwrap_or_default();
+        self.key = key;
         self.user = l.user.clone();
         Ok(())
     }
 
     /// Changes the password of the logged-on user (or `user`).
     pub fn change_password(&mut self, user: &str, old: &str, new: &str) -> Result<()> {
-        if self.key.is_empty() {
+        let Some(key) = &self.key else {
             return Err(Error::Usage("a session that was authenticated by a token cannot change passwords".into()));
-        }
-        let old = auth::encrypt_password(&self.key, old)?;
-        let new = auth::encrypt_password(&self.key, new)?;
+        };
+        let old = auth::encrypt_password(key, old)?;
+        let new = auth::encrypt_password(key, new)?;
         let kv = [("AUTH_PASSWORD", old.as_bytes(), 0), ("AUTH_NEWPASSWORD", new.as_bytes(), 0)];
         self.auth_call(op::AUTH, user, mode::CHANGE_PASSWORD | mode::WITH_PASSWORD, &kv).map(drop)
     }
@@ -651,10 +677,12 @@ fn batch_array(r: &mut impl Read, wide: bool) -> Result<Vec<u32>> {
     if n == 0 {
         return Ok(vec![]);
     }
-    if r.encoding() == Encoding::Native {
+    let wire = r.wire();
+    let order = if wide { wire.reps.ub4 } else { wire.reps.ub2 };
+    if order.is_some() {
         // The array is one byte string.
         let b = r.clr()?;
-        let mut b = Encoded(Slice(&b), Encoding::Native.into());
+        let mut b = Encoded(Slice(&b), wire);
         return (0..n).map(|_| number(&mut b, wide)).collect();
     }
     let chunked = r.u8()? == 0xfe;
@@ -679,17 +707,21 @@ fn batch_array(r: &mut impl Read, wide: bool) -> Result<Vec<u32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ttc::codec::{ByteOrder, Layout};
 
     /// Two failed rows of an array insert, with the layout recorded from an 11.2 server.
     #[test]
-    fn batch_errors_in_both_encodings() {
-        for enc in [Encoding::Universal, Encoding::Native] {
+    fn batch_errors_in_several_encodings() {
+        let big = Encoding::Fixed(Layout { order: ByteOrder::Big, pointer: 8 });
+        for enc in [Encoding::Universal, Encoding::Native, big] {
             let mut w = Writer::with(enc);
             w.ub2(0).ub4(2).ub2(24381).ub2(0).ub2(0).ub2(5).ub2(0).u8(2).sb1(0).sb1(0).sb1(0).u8(0).u8(0);
             crate::types::rowid::Rowid { object: 1, file: 2, block: 3, row: 4 }.write(&mut w);
             w.sb4(0).u8(0).u8(0).ub2(0).ub4(4).ub2(0);
             if enc == Encoding::Native {
                 w.ub4(2).raw(&[4, 1, 0, 1, 0]).ub4(2).raw(&[8, 3, 0, 0, 0, 1, 0, 0, 0]);
+            } else if enc == big {
+                w.ub4(2).raw(&[4, 0, 1, 0, 1]).ub4(2).raw(&[8, 0, 0, 0, 3, 0, 0, 0, 1]);
             } else {
                 w.ub4(2).raw(&[0xfe, 2, 1, 1, 2, 1, 1, 0]).ub4(2).raw(&[0xfe, 2, 1, 3, 2, 1, 1, 0]);
             }

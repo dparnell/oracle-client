@@ -2,7 +2,7 @@
 //!
 //! The script checks the function code of each request and plays back a reply, so these tests cover
 //! packet framing, logon, call encoding, reply decoding and connection state without a database.
-//! Each runs once per integer encoding.
+//! Each runs with servers on several kinds of machine, see [`Machine`].
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::io::Write;
@@ -19,7 +19,7 @@ use oraclient::pool::{PoolConfig, WhenBusy};
 use oraclient::ttc::caps::server_protocol_reply;
 use oraclient::ttc::codec::{Encoded, Read, Slice, Wire, Writer};
 use oraclient::txn::{Prepared, XaOptions, XaStart, Xid};
-use oraclient::{Bind, Config, Connection, Encoding, Error, Json, Number, SqlType, Value};
+use oraclient::{Bind, ByteOrder, Config, Connection, Encoding, Error, Json, Layout, Number, Representations, SqlType, Value};
 
 const SDU: usize = 8192;
 
@@ -33,15 +33,45 @@ enum Step {
 type Log = Arc<Mutex<Vec<Vec<u8>>>>;
 
 thread_local! {
-    /// What the mock server of the running test agrees to.
-    static ENCODING: Cell<Encoding> = const { Cell::new(Encoding::Universal) };
+    /// The mock server of the running test.
+    static MACHINE: Cell<Machine> = const { Cell::new(UNIVERSAL) };
     /// Behaves like a 21c server instead of 11.2: field version 16, protocol version 318 with 32-bit
     /// packet lengths, and long values in chunks of more than 255 bytes.
     static MODERN: Cell<bool> = const { Cell::new(false) };
 }
 
+/// A kind of server, and what the client asks it for.
+#[derive(Clone, Copy)]
+struct Machine {
+    ask: Encoding,
+    /// Codes that the server answers with for types 25 to 33: UB2, UB4, SB1, SB2, SB4, SWORD, UWORD and pointers.
+    codes: [u16; 9],
+    /// What these codes mean.
+    reps: Representations,
+}
+
+const NONE: Representations = Representations { sb1: false, ub2: None, sb2: None, ub4: None, sb4: None, pointer: None };
+const fn reps(two: ByteOrder, four: ByteOrder, pointer: Option<u8>) -> Representations {
+    Representations { sb1: true, ub2: Some(two), sb2: Some(two), ub4: Some(four), sb4: Some(four), pointer }
+}
+
+const UNIVERSAL: Machine = Machine { ask: Encoding::Universal, codes: [1; 9], reps: NONE };
+const NATIVE: Machine = Machine { ask: Encoding::Native, codes: [24, 25, 10, 22, 23, 23, 25, 12, 12], reps: reps(ByteOrder::Little, ByteOrder::Little, Some(8)) };
+const DECLINED: Machine = Machine { ask: Encoding::Native, ..UNIVERSAL };
+/// Integers like the client's, pointers of 32 bits.
+const X86: Machine = Machine { ask: Encoding::Native, codes: [24, 25, 10, 22, 23, 23, 25, 1, 1], reps: reps(ByteOrder::Little, ByteOrder::Little, None) };
+const SPARC: Machine = Machine { ask: Encoding::Any, codes: [28, 29, 10, 26, 27, 27, 29, 12, 12], reps: reps(ByteOrder::Big, ByteOrder::Big, Some(8)) };
+const POWER32: Machine = Machine {
+    ask: Encoding::Fixed(Layout { order: ByteOrder::Big, pointer: 4 }),
+    codes: [28, 29, 10, 26, 27, 27, 29, 10, 10],
+    reps: reps(ByteOrder::Big, ByteOrder::Big, Some(4)),
+};
+const PDP11: Machine = Machine { ask: Encoding::Any, codes: [24, 31, 10, 22, 30, 30, 31, 11, 11], reps: reps(ByteOrder::Little, ByteOrder::Middle, Some(2)) };
+/// Only integers of two bytes and pointers in common.
+const MIXED: Machine = Machine { ask: Encoding::Native, codes: [24, 1, 1, 22, 1, 1, 1, 12, 12], reps: Representations { ub2: Some(ByteOrder::Little), sb2: Some(ByteOrder::Little), pointer: Some(8), ..NONE } };
+
 fn wire() -> Wire {
-    Wire { encoding: ENCODING.get(), big_chunks: MODERN.get() }
+    Wire { reps: MACHINE.get().reps, big_chunks: MODERN.get() }
 }
 fn writer() -> Writer {
     Writer::with(wire())
@@ -53,14 +83,21 @@ fn encode_one(kind: u8, body: &[u8]) -> Vec<u8> {
     if MODERN.get() { encode_large_packet(kind, 0, body) } else { encode_packet(kind, 0, body) }
 }
 
-/// Makes a test of each function for each encoding.
-macro_rules! in_both_encodings {
+/// Makes a test of each function for each machine.
+macro_rules! on_every_machine {
     ($($name:ident)*) => {
-        mod universal {
-            $(#[test] fn $name() { super::$name() })*
-        }
-        mod native {
-            $(#[test] fn $name() { super::ENCODING.set(oraclient::Encoding::Native); super::$name() })*
+        on_every_machine! { @universal UNIVERSAL $($name)* }
+        on_every_machine! { @native NATIVE $($name)* }
+        on_every_machine! { @declined DECLINED $($name)* }
+        on_every_machine! { @x86 X86 $($name)* }
+        on_every_machine! { @sparc SPARC $($name)* }
+        on_every_machine! { @power32 POWER32 $($name)* }
+        on_every_machine! { @pdp11 PDP11 $($name)* }
+        on_every_machine! { @mixed MIXED $($name)* }
+    };
+    (@$module:ident $machine:ident $($name:ident)*) => {
+        mod $module {
+            $(#[test] fn $name() { super::MACHINE.set(super::$machine); super::$name() })*
         }
     };
 }
@@ -153,17 +190,12 @@ fn serve(mut s: TcpStream, verifier: u32, mut script: VecDeque<Step>, log: Log) 
     assert_eq!(read_message(&mut s).unwrap()[0], 1);
     send(&mut s, &server_protocol_reply(&compile, &[2, 0]));
     assert_eq!(read_message(&mut s).unwrap()[0], 2);
-    match ENCODING.get() {
-        Encoding::Universal => send(&mut s, &[2, 0, 0]),
-        Encoding::Native => {
-            let mut w = writer();
-            w.u8(2);
-            for (t, rep) in (25u16..).zip([0x18, 0x19, 0x0a, 0x16, 0x17, 0x17, 0x19, 0x0c, 0x0c]) {
-                w.u16be(t).u16be(t).u16be(rep).u16be(0);
-            }
-            send(&mut s, &w.u16be(0).buf);
-        }
+    let mut w = writer();
+    w.u8(2);
+    for (t, rep) in (25u16..).zip(MACHINE.get().codes) {
+        w.u16be(t).u16be(t).u16be(rep).u16be(0);
     }
+    send(&mut s, &w.u16be(0).buf);
 
     let c = auth::server::challenge(verifier, "SCOTT", "tiger");
     let m = read_message(&mut s).unwrap();
@@ -227,8 +259,8 @@ impl Mock {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut config = Config::new("scott", "tiger", &format!("//127.0.0.1:{}/svc", l.local_addr().unwrap().port()));
         config.call_timeout = Some(Duration::from_secs(10));
-        config.encoding = ENCODING.get();
-        let (encoding, modern) = (config.encoding, MODERN.get());
+        let (machine, modern) = (MACHINE.get(), MODERN.get());
+        config.encoding = machine.ask;
         let log = Log::default();
         let count = scripts.len();
         let scripts = Arc::new(Mutex::new(scripts.into_iter()));
@@ -236,7 +268,7 @@ impl Mock {
             .map(|_| {
                 let (l, log, scripts) = (l.try_clone().unwrap(), log.clone(), scripts.clone());
                 std::thread::spawn(move || {
-                    ENCODING.set(encoding);
+                    MACHINE.set(machine);
                     MODERN.set(modern);
                     // The lock gives the first connection the first script.
                     let (stream, script) = {
@@ -252,6 +284,7 @@ impl Mock {
     fn connect(script: Vec<Step>) -> (Mock, Connection) {
         let m = Mock::new(0x1b25, vec![script]);
         let c = m.config.connect().unwrap();
+        assert_eq!(c.representations().unwrap(), MACHINE.get().reps);
         (m, c)
     }
     fn request(&self, i: usize) -> Vec<u8> {
@@ -612,7 +645,7 @@ fn modern_server() {
     large_messages_span_packets_both_ways();
 }
 
-in_both_encodings! {
+on_every_machine! {
     json_type
     implicit_results
     booleans

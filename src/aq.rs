@@ -230,12 +230,15 @@ fn read_type_header(r: &mut impl Read) -> Result<usize> {
     Ok(n as usize)
 }
 
-fn write_properties(w: &mut Writer, m: &Message) {
+fn write_properties(w: &mut Writer, m: &Message, ver: u8) {
     w.sb4(m.priority).sb4(m.delay).sb4(m.expiration);
     sized(w, m.correlation.as_bytes());
     w.sb4(0);
     sized(w, m.exception_queue.as_bytes());
-    w.sb4(0).ub4(0).ub4(0);
+    w.sb4(0).ub4(0); // state, enqueue time
+    if ver >= 3 {
+        w.ub4(0); // transaction group
+    }
     w.ub4(4).u8(14);
     w.keyword(m.sender.name.as_bytes(), &[], 64);
     w.keyword(m.sender.address.as_bytes(), &[], 65);
@@ -278,7 +281,8 @@ fn read_properties(r: &mut impl Read, ver: u8) -> Result<Message> {
         3 => MessageState::Expired,
         _ => MessageState::Ready,
     };
-    let t = read_sized(r)?;
+    let mut t = read_sized(r)?;
+    t.truncate(7); // 9i sends a larger buffer
     if !t.is_empty() {
         m.enqueue_time = Some(Timestamp::from_wire(&t)?);
     }
@@ -418,7 +422,7 @@ impl Queue {
         let cs = self.conn.charsets();
         let mut c = self.conn.lock()?;
         let mut p = c.writer();
-        write_properties(&mut p, m);
+        write_properties(&mut p, m, c.ver);
         write_properties_tail(&mut p, c.ver);
         let mut b = c
             .builder(op::AQ_ENQUEUE)?
@@ -571,7 +575,7 @@ mod tests {
         m.sender = Agent { name: "me".into(), address: "there".into(), protocol: 1 };
         m.original_id = vec![7; 16];
         let mut w = Writer::new();
-        write_properties(&mut w, &m);
+        write_properties(&mut w, &m, 6);
         w.ub4(0).ub4(0).ub4(0).ub4(0);
         let mut r = Slice(&w.buf);
         assert_eq!(read_properties(&mut r, 6).unwrap(), m);

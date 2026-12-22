@@ -7,7 +7,7 @@ use crate::error::{Error, Result};
 use crate::rpc::{msg, op};
 use crate::ttc::caps::{AL16UTF16, AL32UTF8};
 use crate::ttc::charset::{decode_text, encode_text};
-use crate::ttc::codec::{Read as _, Writer};
+use crate::ttc::codec::{Encoded, Read as _, Slice, Wire, Writer};
 use crate::types::value::SqlType;
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -101,6 +101,8 @@ fn call(conn: &Connection, locator: &mut Vec<u8>, a: Call) -> Result<Answer> {
     b = b.data("lobsrc", first.clone()).int("lobslen", first.len() as i64);
     b = if a.source.is_some() { b.data("lobdst", locator.clone()).int("lobdlen", locator.len() as i64) } else { b.int("lobdlen", a.dest_len) };
     let wide = c.ver >= 3;
+    // Before 10g, text in UTF-16 travels as a list of numbers.
+    let units = !wide && first.get(6).is_some_and(|b| b & 0x80 != 0);
     if wide {
         b = b.int("lobsoff", a.offset as i64).int("lobdoff", a.dest_offset as i64);
     } else {
@@ -122,12 +124,16 @@ fn call(conn: &Connection, locator: &mut Vec<u8>, a: Call) -> Result<Answer> {
     b.encode(&mut w)?;
     if let Some(d) = a.data {
         w.u8(msg::LOB_DATA);
-        write_data(&mut w, d);
+        if units { write_units(&mut w, d) } else { write_data(&mut w, d) }
     }
     let mut out = Answer::default();
     let end = c.rpc(op::LOB, &w.buf, &mut |c, m| {
         let r = &mut c.net;
         match m {
+            msg::LOB_DATA if units => {
+                let (d, wire) = (r.clr()?, r.wire());
+                out.data.append(&mut read_units(&d, wire)?);
+            }
             msg::LOB_DATA => out.data.append(&mut r.clr()?),
             msg::PARAMETER => {
                 if let Some(s) = &a.source {
@@ -171,12 +177,50 @@ fn write_data(w: &mut Writer, d: &[u8]) {
     w.u8(0);
 }
 
-/// Encodes the piggyback that frees temporary LOBs.
-pub(crate) fn free_temporaries(c: &crate::rpc::Core, locators: &[Vec<u8>]) -> Result<(u8, Vec<u8>)> {
-    let all = locators.concat();
+/// Writes text in big-endian UTF-16 as numbers of type UB2.
+fn write_units(w: &mut Writer, d: &[u8]) {
+    let encode = |c: &[u8]| {
+        let mut n = Writer::with(w.wire());
+        c.chunks_exact(2).for_each(|u| {
+            n.ub2(u16::from_be_bytes([u[0], u[1]]));
+        });
+        n.buf
+    };
+    // A number takes up to three bytes.
+    let chunks: Vec<Vec<u8>> = d.chunks(84 * 2).map(encode).collect();
+    if let [c] = &chunks[..] {
+        w.u8(c.len() as u8).raw(c);
+        return;
+    }
+    w.u8(0xfe);
+    for c in &chunks {
+        w.u8(c.len() as u8).raw(c);
+    }
+    w.u8(0);
+}
+
+fn read_units(d: &[u8], wire: Wire) -> Result<Vec<u8>> {
+    let mut r = Encoded(Slice(d), wire);
+    let mut out = Vec::with_capacity(d.len());
+    while !r.0.0.is_empty() {
+        out.extend_from_slice(&r.ub2()?.to_be_bytes());
+    }
+    Ok(out)
+}
+
+/// Encodes the piggybacks that free temporary LOBs.
+pub(crate) fn free_temporaries(c: &crate::rpc::Core, locators: &[Vec<u8>]) -> Result<Vec<(u8, Vec<u8>)>> {
+    if c.ver < 3 {
+        // 9i knows no list of locators.
+        return locators.iter().map(|l| free(c, l.clone(), code::FREE_TEMP)).collect();
+    }
+    Ok(vec![free(c, locators.concat(), code::FREE_TEMP | code::ARRAY)?])
+}
+
+fn free(c: &crate::rpc::Core, all: Vec<u8>, ops: i64) -> Result<(u8, Vec<u8>)> {
     let n = all.len() as i64;
     let mut w = c.writer();
-    c.builder(op::LOB)?.data("lobsrc", all).int("lobslen", n).int("lobops", code::FREE_TEMP | code::ARRAY).encode(&mut w)?;
+    c.builder(op::LOB)?.data("lobsrc", all).int("lobslen", n).int("lobops", ops).encode(&mut w)?;
     Ok((op::LOB, w.buf))
 }
 
@@ -472,6 +516,10 @@ impl Lob {
     }
     /// Largest size this LOB can grow to, in bytes.
     pub fn storage_limit(&self) -> Result<u64> {
+        // The process of a 9i server fails with ORA-00600.
+        if self.0.conn.protocol_version() < 3 {
+            return Err(Error::Usage("the server cannot tell the storage limit; that needs 10g".into()));
+        }
         self.amount(code::STORAGE_LIMIT)
     }
 
@@ -577,5 +625,26 @@ impl std::io::Write for LobWriter {
     }
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ttc::codec::Layout;
+
+    #[test]
+    fn text_as_numbers() {
+        let text: Vec<u8> = "Größe €".encode_utf16().flat_map(u16::to_be_bytes).collect();
+        for (wire, first) in [(Wire::default(), &[2, 0, b'G'][..]), (Wire { reps: Layout::X86_64.into(), ..Default::default() }, &[b'G', 0][..])] {
+            for n in [1, 100] {
+                let d = text.repeat(n);
+                let mut w = Writer::with(wire);
+                write_units(&mut w, &d);
+                assert!(w.buf[if n == 1 { 1 } else { 2 }..].starts_with(first) || wire == Wire::default(), "{:?}", &w.buf[..8]);
+                let body = Slice(&w.buf).clr().unwrap();
+                assert_eq!(read_units(&body, wire).unwrap(), d);
+            }
+        }
     }
 }

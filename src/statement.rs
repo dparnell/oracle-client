@@ -359,6 +359,9 @@ impl Statement {
                 }
                 ty = SqlType::Varchar;
             }
+            if matches!(ty, SqlType::BinaryFloat | SqlType::BinaryDouble) && self.h.conn.protocol_version() < 3 {
+                ty = SqlType::Number; // 9i has no other
+            }
             let mut values = Vec::with_capacity(col.len());
             let mut size = col.iter().filter_map(|b| b.size).max().unwrap_or(0);
             let mut longest = 0;
@@ -486,7 +489,7 @@ impl Statement {
         }
         if fetch && !st.defined {
             conn.zone_for(&st.columns)?;
-            st.defines = defines_for(&st.columns, self.lob_prefetch, conn.ncharset());
+            st.defines = defines_for(&st.columns, self.lob_prefetch, conn.ncharset(), conn.protocol_version());
             options |= opt::DEFINE;
         }
         if self.batch_errors {
@@ -847,10 +850,12 @@ impl Rows {
         let define = self.pending_define;
         if define {
             self.conn.zone_for(&self.columns)?;
-            self.defines = defines_for(&self.columns, self.lob_prefetch, self.conn.ncharset());
+            self.defines = defines_for(&self.columns, self.lob_prefetch, self.conn.ncharset(), self.conn.protocol_version());
         }
+        let protocol;
         let reply = {
             let mut c = self.conn.lock()?;
+            protocol = c.ver;
             let mut rx = Receiver::new(&self.conn, self.defines.clone(), &[], None);
             rx.previous = self.previous.take();
             if define || scroll.is_some() {
@@ -893,7 +898,8 @@ impl Rows {
             }
         }
         self.accept(reply.rows)?;
-        Ok(reply.end.rows)
+        // In 9i the status counts the rows fetched, here one.
+        Ok(if protocol < 3 && scroll.is_some_and(|s| s.0 == LAST) { reply.position as u64 } else { reply.end.rows })
     }
 
     /// The next row, or `None` at the end.

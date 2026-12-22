@@ -117,7 +117,8 @@ A server process that computes looks for markers now and then. One that sleeps, 
 until it wakes up. TCP urgent data solves this: if both sides set option `0x0400` in CONNECT and ACCEPT, the client sends
 the single urgent byte `!` before marker 3. Verified: with it a sleeping call ends at once, without it only when the
 sleep is over. The native Windows client does not set the option, so it has to wait. The 19.3 server here does not accept it, so
-there everybody waits.
+there everybody waits. Servers on Windows have no urgent data either. 10.2 declines the option, but 9.2 accepts it and then notices no interrupt at all. This client recognises such a server
+by `WIN` in the banner of its PRO message and connects again without the option.
 
 After every reset both sides restart their encryption keys, see [02-security](02-security.md). Markers themselves are
 never encrypted.
@@ -138,6 +139,6 @@ An address with `(HTTPS_PROXY=host)(HTTPS_PROXY_PORT=port)` is reached through a
   with those of this client.
 * Static analysis of the libraries with Ghidra, above all the tables that describe every call ([05](05-native-call-schema.md)).
 * The bytecode of `ojdbc6.jar` and `ojdbc8.jar` (21.9) as a second, independent description of the common part.
-* Experiments with live 11.2.0.1 and 19.3 servers.
+* Experiments with live 9.2.0.1, 10.2.0.1, 11.2.0.1 and 19.3 servers.
 
 None of Oracle's code is reproduced in this project.

@@ -9,7 +9,7 @@ A reference of all types, one entry each. There are two levels:
 
 **Evidence** is one of these:
 
-* *wire*: seen in a recording of the original client (11.2 or 21.9) or of this one, with an 11.2.0.1 or 19.3 server.
+* *wire*: seen in a recording of the original client (11.2 or 21.9) or of this one, with a 9.2.0.1, 10.2.0.1, 11.2.0.1 or 19.3 server.
 * *library*: read from the client libraries or the JDBC driver, never seen on the wire.
 * *name only*: the number is commonly known by this name, but the 11.2 client has no code for it.
 

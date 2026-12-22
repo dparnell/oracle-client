@@ -4,8 +4,9 @@ The Two-Task Common layer runs inside the DATA stream.
 
 ## Primitives
 
-Integers and pointers have two encodings. The client asks for one [when it connects](#choosing-the-representation) and
-the server decides.
+Integers and pointers have a universal encoding and those of machines. The client offers some
+[when it connects](#choosing-the-representation) and the server decides, for each type by itself. The table shows the machine
+format of x86-64; others differ in [byte order and pointer size](#machine-formats).
 
 | name | universal | native (x86-64) |
 |---|---|---|
@@ -17,7 +18,7 @@ the server decides.
 | **ub8**, **sb8** | the same | *universal form* |
 | **ptr** | one byte, 1 if the value follows later in the message, 0 if absent | 8 bytes, `FE FF FF FF FF FF FF FF` or zeros |
 
-There is no alignment. Everything else is built from these and otherwise the same in both encodings:
+There is no alignment. Everything else is built from these and otherwise the same in all encodings:
 
 | name | encoding |
 |---|---|
@@ -33,7 +34,7 @@ also applies to LOB data and to the lists of batch errors. Values of up to 252 b
 
 In universal form the width of a field does not show, so a wrong one goes unnoticed. The widths in these documents are those of the
 native form and were checked with it. Values of columns and binds, such as NUMBER or DATE, are not integers in this sense: they
-are CLRs with [their own formats](04-types.md). Two integers inside rows stay universal in the native encoding because they are
+are CLRs with [their own formats](04-types.md). Two integers inside rows stay universal in every encoding because they are
 part of a CLR: the number of a REF CURSOR sent as a bind, and LOB sizes, which are ub8.
 
 ## Setup
@@ -55,21 +56,44 @@ character set.
 
 An entry of the DTY list may offer several pairs of type and representation, the preferred first. For the native encoding the client
 offers these pairs before the universal one, for example `0019 0019 0018 0019 0001 0000` for UB2. The server's list names the one it
-picked. Representation numbers are those of the machine; for little-endian with 64-bit pointers:
+picked. The new encoding is in force from the first message after the server's DTY.
 
-| type | id | native | | type | id | native |
-|---|---|---|---|---|---|---|
-| UB2 | 25 | `18` | | SWORD | 30 | `17` |
-| UB4 | 26 | `19` | | UWORD | 31 | `19` |
-| SB1 | 27 | `0A` | | pointer to bytes | 32 | `0C` |
-| SB2 | 28 | `16` | | pointer to words | 33 | `0C` |
-| SB4 | 29 | `17` | | | | |
+#### Machine formats
 
-The original client offers the native form and an x86-64 server accepts all nine. The new encoding is in force from the first message
-after the server's DTY. Other machines would have other numbers: with one that does not know these, the universal form remains.
+The number of a representation stands for size, signedness and byte order. In decimal:
+
+| type | id | little-endian | big-endian | middle-endian |
+|---|---|---|---|---|
+| UB2 | 25 | **24** | 28 | 24 |
+| UB4, UWORD | 26, 31 | **25** | 29 | 31 |
+| SB1 | 27 | **10** | 10 | 10 |
+| SB2 | 28 | **22** | 26 | 22 |
+| SB4, SWORD | 29, 30 | **23** | 27 | 30 |
+
+| size of a pointer (types 32 and 33) | 2 | 4 | 8 | 16 |
+|---|---|---|---|---|
+| representation | 11 | 10 | **12** | 13 |
+
+Bold is what the x86-64 client has in its table `osnrep`. A build of the original client or server knows exactly two forms of each type: that of its
+own machine, from this table, and the universal one. So the two sides use a machine's form for the types where their machines agree and the universal
+one for the rest: with 32-bit x86, for example, integers are native and pointers are not. This client can offer any format, or all at once,
+in which case a server finds its own among them.
+
+The other numbers come from the constants of `oracle.jdbc.driver.T4CTypeRep`, whose names spell the byte order: `REPIU14` = 25 is an unsigned
+integer with bytes 1 to 4 in memory, `REPIU41` = 29 one with bytes 4 to 1, `REPIU32` = 31 one that begins with byte 3 and ends with byte 2 (3, 4, 1, 2).
+JDBC itself always uses the universal form. The class also names 32 to 35 for 64-bit integers, which the 11.2 client never offers, and
+the numbers 11 to 21 of an older scheme, marked `OLD`.
+
+#### Servers with one-byte type numbers
+
+9i asks about the structures of calls and replies under numbers from 34 to 254, where newer servers have numbers from 290. Without them it breaks the
+connection at the first call. For some of them the original client offers an older structure as second choice, such as 66 for 124; this client does the same.
+The original client also offers representation 10 for the types 1 and 8. If the server takes it, which it does when both sides have the same character set, text in the arguments of calls has
+no length byte of its own. This client only offers 1, with length bytes.
 
 | compile capability | meaning |
 |---|---|
+| 4 | logon protocols the client knows: bits 1 and 4 for [those of 9i and older](02-security.md#logon-to-9i-and-older-o3logon) |
 | 7 | [**field version**](#field-versions). Many calls have fields that exist only from some version on. Both sides use the lower one |
 | 15, bit 1 | replies end with a status word |
 | 23 | LOB features; `CF` is what a client with JSON support sends |
@@ -97,6 +121,8 @@ What the versions change besides the [arguments of the calls](05-native-call-sch
 
 | from | change |
 |---|---|
+| 3 (or 4; no 10.1 server was available) | iteration and number of iterations in the row header are ub4, before that ub2; text of LOBs in UTF-16 is bytes, before that [numbers](06-features.md#lobs-in-9i); the calls PING, for the current schema and for client contexts, and all of call 135 but the identifier; a list of locators to free; the transaction group of queue messages; two more numbers after the columns of a description, one for each column, and one in STA |
+| 5 | rows carry size and contents of LOBs, before that only locators; stream version 400 of direct path loads, before that 300, in 9i [200](06-features.md#direct-path-loads-in-9i); `DEFAULTED` in `ALL_ARGUMENTS`; notifications for queries |
 | 7 | OER has the full error number and row count; the reply to a subscription has more lists; a row count for each iteration |
 | 8 | descriptors have eight bytes of flags and a collation; the server returns SQL ids |
 | 14 | OER has SQL type and checksum; the type JSON |
@@ -199,6 +225,7 @@ Usual sequences:
 * **DML with RETURNING**: option `400`. For each iteration an RXD with, per returned bind, ub4 count and the values.
 * **REF CURSOR and nested cursors** arrive as a description and a cursor number; they are defined and fetched like queries.
 
+The fifth ub4 at the start of the reply's RPA is the row number reached by orientation 8 (last). Since 10g the row count in OER says the same.
 The RPA of the reply ends, if asked for, with: the change notification's query id (version ≥ 4), the row counts (ub4 n, n × ub8; version ≥ 7), the SQL id
 as a DALC (version ≥ 8).
 

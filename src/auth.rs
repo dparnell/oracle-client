@@ -106,14 +106,84 @@ pub struct Challenge {
 /// The client half of the key exchange.
 #[derive(Debug, Clone)]
 pub struct Response {
-    /// Value for `AUTH_SESSKEY`.
-    pub session_key: String,
+    /// Value for `AUTH_SESSKEY`; 9i and older have no client half.
+    pub session_key: Option<String>,
     /// Value for `AUTH_PASSWORD`.
     pub password: String,
     /// Value for `AUTH_PBKDF2_SPEEDY_KEY` (12c verifiers).
     pub speedy_key: Option<String>,
     /// Key that protects this and later password exchanges.
-    pub key: Vec<u8>,
+    pub key: Key,
+}
+
+/// Key agreed on at logon, with the cipher that goes with it.
+#[derive(Debug, Clone)]
+pub enum Key {
+    /// Since 10g.
+    Aes(Vec<u8>),
+    /// 9i.
+    TripleDes(Vec<u8>),
+    /// 8i.
+    Des(Vec<u8>),
+}
+
+type DesEncryptor = cbc::Encryptor<des::Des>;
+type DesDecryptor = cbc::Decryptor<des::Des>;
+type Des3Encryptor = cbc::Encryptor<des::TdesEde3>;
+type Des3Decryptor = cbc::Decryptor<des::TdesEde3>;
+
+const DES3_IV: [u8; 8] = [0x80, 0x20, 0x40, 0x04, 0x08, 0x02, 0x10, 0x01];
+/// Constants hashed into the keys of the 9i exchange: for the session key and for the password.
+const SESSION_LABEL: [u8; 31] = [
+    0xa2, 0xfb, 0xe6, 0xad, 0x4c, 0x7d, 0x1e, 0x3d, 0x6e, 0xb0, 0xb7, 0x6c, 0x97, 0xef, 0xff, 0x84, 0x44, 0x71, 0x02, 0x84, 0xac, 0xf1, 0x3b, 0x29, 0x5c, 0x0f, 0x0c, 0xb1, 0x87, 0x75, 0xef,
+];
+const PASSWORD_LABEL: [u8; 23] =
+    [0xf2, 0xff, 0x97, 0x87, 0x15, 0x37, 0x07, 0x76, 0x07, 0x27, 0xe2, 0x7f, 0xa3, 0xb1, 0xd6, 0x73, 0x3f, 0x2f, 0xd1, 0x52, 0xab, 0xac, 0xc0];
+
+/// Two chained SHA-1 blocks: 24 bytes for the 3DES key and 16 for the padding.
+fn derive_9i(secret: &[u8], label: &[u8]) -> [u8; 40] {
+    let block = |previous: &[u8]| Sha1::new().chain_update(secret).chain_update(previous).chain_update(label).finalize();
+    let first = block(&[]);
+    let mut previous = first;
+    previous[0] = 2;
+    let mut out = [0; 40];
+    out[..20].copy_from_slice(&first);
+    out[20..].copy_from_slice(&block(&previous));
+    out
+}
+
+/// Pads with random bytes to a multiple of eight and at least four more than the text. Combined with
+/// the last bytes of the key, the first byte of the padding has odd parity and the others even.
+/// Finally the first and last four bytes change places.
+fn pad_9i(text: &[u8], key: &[u8; 40], random: &[u8]) -> Vec<u8> {
+    let n = ((text.len() + 12) & !7).max(16) - text.len();
+    let mut v = text.to_vec();
+    for i in 0..n {
+        let k = n - 1 - i;
+        let odd = (random[k] ^ key[24 + k]).count_ones() % 2 == 1;
+        v.push(random[k] ^ (odd != (i == 0)) as u8);
+    }
+    swap_ends(&mut v);
+    v
+}
+fn swap_ends(v: &mut [u8]) {
+    let n = v.len();
+    let (a, b) = v.split_at_mut(n - 4);
+    a[..4].swap_with_slice(b);
+}
+
+/// Answers a server older than 10g: it sends a random key encrypted with the password's hash, and the
+/// password comes back encrypted with that key. Nothing protects the exchange against replay of the hash.
+fn respond_old(session_key: &[u8], user: &str, password: &str) -> Result<Response> {
+    let bad = |_| Error::proto("bad ciphertext length in logon reply");
+    let hash = hash_10g(user, password);
+    let key = if session_key.len() == 8 {
+        Key::Des(DesDecryptor::new_from_slices(&hash, &[0; 8]).unwrap().decrypt_padded_vec_mut::<NoPadding>(session_key).map_err(bad)?)
+    } else {
+        let k = derive_9i(&hash, &SESSION_LABEL);
+        Key::TripleDes(Des3Decryptor::new_from_slices(&k[..24], &DES3_IV).unwrap().decrypt_padded_vec_mut::<NoPadding>(session_key).map_err(bad)?)
+    };
+    Ok(Response { session_key: None, password: encrypt_password(&key, password)?, speedy_key: None, key })
 }
 
 struct Secrets {
@@ -171,8 +241,12 @@ fn combine(c: &Challenge, server: &[u8], client: &[u8], len: usize) -> Result<Ve
 
 /// Answers the server's challenge.
 pub fn respond(c: &Challenge, user: &str, password: &str) -> Result<Response> {
+    let session_key = unhex(&c.session_key)?;
+    if c.verifier_type == VERIFIER_10G && matches!(session_key.len(), 8 | 16) {
+        return respond_old(&session_key, user, password);
+    }
     let s = secrets(c, user, password)?;
-    let server = decrypt(&s.hash, &unhex(&c.session_key)?)?;
+    let server = decrypt(&s.hash, &session_key)?;
     let mut client = random(server.len())?;
     while client == server {
         client = random(server.len())?;
@@ -187,16 +261,33 @@ pub fn respond(c: &Challenge, user: &str, password: &str) -> Result<Response> {
         Some(k) => Some(hex(&encrypt(&key, &[random(16)?, k].concat(), true)[..80])),
         None => None,
     };
-    Ok(Response { session_key: hex(&encrypt(&s.hash, &client, false)), password: encrypt_password(&key, password)?, speedy_key, key })
+    let key = Key::Aes(key);
+    Ok(Response { session_key: Some(hex(&encrypt(&s.hash, &client, false))), password: encrypt_password(&key, password)?, speedy_key, key })
 }
 
-/// Encrypts a password under the shared key, behind a random block.
-pub fn encrypt_password(key: &[u8], password: &str) -> Result<String> {
-    Ok(hex(&encrypt(key, &[random(16)?, password.as_bytes().to_vec()].concat(), true)))
+/// Encrypts a password under the shared key.
+pub fn encrypt_password(key: &Key, password: &str) -> Result<String> {
+    let p = password.as_bytes();
+    Ok(match key {
+        // Behind a random block.
+        Key::Aes(k) => hex(&encrypt(k, &[&random(16)?, p].concat(), true)),
+        Key::TripleDes(k) => {
+            let k = derive_9i(k, &PASSWORD_LABEL);
+            hex(&Des3Encryptor::new_from_slices(&k[..24], &DES3_IV).unwrap().encrypt_padded_vec_mut::<NoPadding>(&pad_9i(p, &k, &random(16)?)))
+        }
+        // The number of zeros added follows as a digit.
+        Key::Des(k) => {
+            let mut v = p.to_vec();
+            v.resize(p.len().div_ceil(8) * 8, 0);
+            let e = DesEncryptor::new_from_slices(k, &[0; 8]).unwrap().encrypt_padded_vec_mut::<NoPadding>(&v);
+            format!("{}{}", hex(&e), v.len() - p.len())
+        }
+    })
 }
 
 /// Checks `AUTH_SVR_RESPONSE`, proving that the server also knows the password verifier.
-pub fn verify_server(key: &[u8], response: &[u8]) -> Result<bool> {
+pub fn verify_server(key: &Key, response: &[u8]) -> Result<bool> {
+    let Key::Aes(key) = key else { return Err(Error::proto("unexpected proof from the server")) };
     let d = decrypt(key, &unhex(response)?)?;
     Ok(d.get(16..32) == Some(b"SERVER_TO_CLIENT"))
 }
@@ -256,12 +347,44 @@ mod tests {
         for t in [VERIFIER_10G, VERIFIER_11G_1, VERIFIER_11G_2, VERIFIER_12C] {
             let c = server::challenge(t, "SCOTT", "tiger");
             let r = respond(&c, "SCOTT", "tiger").unwrap();
-            let (pw, proof) = server::accept(&c, "SCOTT", "tiger", r.session_key.as_bytes(), r.password.as_bytes()).unwrap();
+            let (pw, proof) = server::accept(&c, "SCOTT", "tiger", r.session_key.unwrap().as_bytes(), r.password.as_bytes()).unwrap();
             assert_eq!(pw, "tiger", "verifier {t:#x}");
             assert!(verify_server(&r.key, proof.as_bytes()).unwrap());
-            assert!(!verify_server(&[9; 24], proof.as_bytes()).unwrap());
+            assert!(!verify_server(&Key::Aes(vec![9; 24]), proof.as_bytes()).unwrap());
             assert_eq!(r.speedy_key.is_some(), t == VERIFIER_12C);
         }
+    }
+
+    /// The server's half of the 9i exchange, with a password of every length.
+    #[test]
+    fn exchange_with_9i() {
+        for n in 0..=30 {
+            let password = "x".repeat(n);
+            let secret = [0x5a; 16];
+            let k = derive_9i(&hash_10g("scott", &password), &SESSION_LABEL);
+            let sent = Des3Encryptor::new_from_slices(&k[..24], &DES3_IV).unwrap().encrypt_padded_vec_mut::<NoPadding>(&secret);
+            let c = Challenge { session_key: hex(&sent).into_bytes(), verifier_type: VERIFIER_10G, ..Default::default() };
+            let r = respond(&c, "scott", &password).unwrap();
+            assert!(r.session_key.is_none() && matches!(&r.key, Key::TripleDes(k) if k[..] == secret));
+            let k = derive_9i(&secret, &PASSWORD_LABEL);
+            let mut p = Des3Decryptor::new_from_slices(&k[..24], &DES3_IV).unwrap().decrypt_padded_vec_mut::<NoPadding>(&unhex(r.password.as_bytes()).unwrap()).unwrap();
+            assert!(p.len() >= 16 && p.len() - n >= 4 && p.len() - n <= 16);
+            swap_ends(&mut p);
+            // From the end, the padding starts at the first byte with odd parity.
+            let at = (0..p.len()).position(|i| (p[p.len() - 1 - i] ^ k[24 + i]).count_ones() % 2 == 1).unwrap();
+            assert_eq!(p[..p.len() - 1 - at], *password.as_bytes());
+        }
+    }
+
+    #[test]
+    fn exchange_with_8i() {
+        let secret = [7u8; 8];
+        let sent = DesEncryptor::new_from_slices(&hash_10g("scott", "tiger"), &[0; 8]).unwrap().encrypt_padded_vec_mut::<NoPadding>(&secret);
+        let c = Challenge { session_key: hex(&sent).into_bytes(), verifier_type: VERIFIER_10G, ..Default::default() };
+        let r = respond(&c, "scott", "tiger").unwrap();
+        assert_eq!((r.password.len(), &r.password[16..]), (17, "3"));
+        let p = DesDecryptor::new_from_slices(&secret, &[0; 8]).unwrap().decrypt_padded_vec_mut::<NoPadding>(&unhex(&r.password.as_bytes()[..16]).unwrap()).unwrap();
+        assert_eq!(p, b"tiger\0\0\0");
     }
 
     #[test]

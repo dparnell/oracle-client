@@ -3,7 +3,7 @@
 The scope is that of OCI in the Instant Clients 11.2.0.4 and 21.9 (`oci.dll` with `oraociei11.dll` or `oraociei21.dll`). `oraclient` offers the features with a Rust API; it does not
 export OCI's C functions, so it **does not replace `oci.dll` under an existing program**.
 
-Status: ✔ verified with a live 11.2.0.1 database, a live 19.3 database, or both · ◐ implemented, but not verified with a live database; [details](protocol/07-status.md) ·
+Status: ✔ verified with at least one live database of the releases 9.2, 10.2, 11.2 and 19.3 · ◐ implemented, but not verified with a live database; [details](protocol/07-status.md) ·
 ○ partly · ✘ not implemented.
 
 | area | status | where |
@@ -19,11 +19,11 @@ Status: ✔ verified with a live 11.2.0.1 database, a live 19.3 database, or bot
 | `sqlnet.ora`: encryption, checksums, `DISABLE_OOB` | ✔ | `Config::tns_admin` |
 | TCP, large packets with 32-bit lengths *12.1* | ✔ | |
 | TCPS (TLS), client certificates from PKCS#12, wallet directories | ◐ | feature `tls` |
-| universal and native encoding of integers | ✔ | `Config::encoding` |
+| universal encoding of integers and those of all machines, per type | ✔ | `Config::encoding` |
 | compression of network data *12.1* | ✘ | |
 | native encryption and checksums, all algorithms, with SHA-2 *12.1* | ✔ | `Config::security` |
-| password logon with 11g and 12c verifiers | ✔ | |
-| password logon with 10g verifier | ◐ | |
+| password logon to 9i (3DES), with 10g, 11g and 12c verifiers | ✔ | |
+| password logon to 8i (DES) | ◐ | |
 | access tokens (OAuth 2.0, OCI IAM) *21* | ◐ | `Config::token` |
 | SYSDBA, SYSOPER, SYSASM, SYSBACKUP, SYSDG, SYSKM, SYSRAC; proxy users and roles; editions | ◐ | `Config` |
 | password change, also of an expired password | ◐ | `Config::new_password`, `change_password` |

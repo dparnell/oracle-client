@@ -290,7 +290,11 @@ pub(super) type Outcome = (Option<Vec<u8>>, Option<Protection>);
 pub(super) fn answer(s: &Security, reply: &[u8]) -> Result<Outcome> {
     let services = decode(reply)?;
     if let Some(e) = services.iter().find(|s| s.error != 0) {
-        let what = if e.error == 12650 { "client and server have no common encryption or checksum algorithm" } else { "security negotiation failed" };
+        let what = match e.error {
+            12650 => "client and server have no common encryption or checksum algorithm",
+            12645 => "a parameter is missing in the server's sqlnet.ora; 9i needs SQLNET.CRYPTO_SEED for encryption and checksums",
+            _ => "security negotiation failed",
+        };
         return Err(net(e.error, what));
     }
     let find = |id: u16| services.iter().find(|s| s.id == id).ok_or_else(|| Error::proto(format!("the server did not answer for security service {id}")));
