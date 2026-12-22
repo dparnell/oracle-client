@@ -33,7 +33,8 @@ negative, both parts below 100. **TIMESTAMP** adds nanoseconds, four bytes big-e
 UTC and two more bytes: hours + 20 and minutes + 60 of the offset, or, if the first has bit `80`, a region number
 `(b1 & 7F) << 6 | b2 >> 2`. **WITH LOCAL TIME ZONE** holds the time in the
 *database's* zone, without saying so. The server does not convert it to the session's zone, even if the client defines the column as
-another type, so a client has to know the result of `SELECT TZ_OFFSET(DBTIMEZONE) FROM DUAL`. The server counts by the Julian calendar before 15 October 1582.
+another type, so a client has to know the result of `SELECT DBTIMEZONE FROM DUAL`. That is an offset or the name of a region. With a region the value is local time by the
+server's rules for that date, which end around 2040; this client has the server list the changes from 1900 to 2100 with `FROM_TZ` and `AT TIME ZONE`. Of a time that occurs twice the later one is meant. The server counts by the Julian calendar before 15 October 1582.
 
 **INTERVAL YEAR TO MONTH**: years + 2^31 (four bytes), months + 60. **DAY TO SECOND**: days + 2^31, hours + 60,
 minutes + 60, seconds + 60, nanoseconds + 2^31.

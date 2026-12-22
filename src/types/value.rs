@@ -1,5 +1,5 @@
 //! Dynamic values, SQL types and conversions to and from Rust types.
-use super::datetime::{IntervalDS, IntervalYM, Timestamp, Zone};
+use super::datetime::{IntervalDS, IntervalYM, Timestamp, Zone, ZoneRules};
 use super::json::Json;
 use super::number::Number;
 use super::object::{Object, ObjectType};
@@ -397,14 +397,14 @@ pub(crate) fn float_bits(b: &[u8], size: usize) -> Result<u64> {
     Ok(v)
 }
 
-/// Character sets of ordinary and national text, and the offset of the database's time zone in minutes
-/// if it is known. TIMESTAMP WITH LOCAL TIME ZONE is stored and sent in that zone.
-pub(crate) type Charsets = (u16, u16, Option<i16>);
+/// Character sets of ordinary and national text, and the rules of the database's time zone
+/// if they are known. TIMESTAMP WITH LOCAL TIME ZONE is stored and sent in that zone.
+pub(crate) type Charsets<'a> = (u16, u16, Option<&'a ZoneRules>);
 
 /// Adds the zone to a decoded value that has a type code of TIMESTAMP WITH LOCAL TIME ZONE.
-pub(crate) fn localize(v: Value, dty: u8, zone: Option<i16>) -> Value {
+pub(crate) fn localize(v: Value, dty: u8, zone: Option<&ZoneRules>) -> Value {
     match (v, zone) {
-        (Value::Timestamp(t), Some(z)) if matches!(dty, 231 | 232) => Value::Timestamp(t.with_zone(Zone::Offset(z))),
+        (Value::Timestamp(t), Some(z)) if matches!(dty, 231 | 232) => Value::Timestamp(t.with_zone(Zone::Offset(z.at_local(&t)))),
         (v, _) => v,
     }
 }
@@ -424,7 +424,7 @@ pub(crate) fn scalar_wire(v: &Value, ty: &SqlType, cs: Charsets) -> Result<Vec<u
         T::Date => ts()?.to_date_wire(),
         T::Timestamp => ts()?.to_timestamp_wire(),
         T::TimestampLtz => match (ts()?, cs.2) {
-            (t @ Timestamp { zone: Zone::Offset(_), .. }, Some(z)) => Timestamp::from_unix(t.unix_seconds(), t.nanos, Zone::Offset(z))?.to_timestamp_wire(),
+            (t @ Timestamp { zone: Zone::Offset(_), .. }, Some(z)) => Timestamp::from_unix(t.unix_seconds(), t.nanos, Zone::Offset(z.at(t.unix_seconds())))?.to_timestamp_wire(),
             _ => return Err(Error::Convert("a value for TIMESTAMP WITH LOCAL TIME ZONE needs a time zone offset here".into())),
         },
         T::TimestampTz => ts()?.to_timestamp_tz_wire()?,
@@ -461,13 +461,25 @@ mod tests {
     #[test]
     fn local_time_zone_values_use_the_database_zone() {
         let t = Timestamp::new(2024, 3, 1, 12, 0, 0, 5).unwrap();
+        let west = ZoneRules::fixed(-300);
         let encode = |t: Timestamp, z| scalar_wire(&t.into(), &SqlType::TimestampLtz, (873, 2000, z));
         // Noon in UTC is seven in the morning in a database at -05:00.
-        let w = encode(t.with_zone(Zone::Offset(0)), Some(-300)).unwrap();
-        let v = localize(scalar_value(w, 231, 873).unwrap(), 231, Some(-300));
+        let w = encode(t.with_zone(Zone::Offset(0)), Some(&west)).unwrap();
+        let v = localize(scalar_value(w, 231, 873).unwrap(), 231, Some(&west));
         let Value::Timestamp(v) = v else { panic!("{v:?}") };
         assert_eq!((v.hour, v.nanos, v.zone, v.unix_seconds()), (7, 5, Zone::Offset(-300), t.unix_seconds()));
-        assert!(encode(t, Some(0)).is_err() && encode(t.with_zone(Zone::Offset(0)), None).is_err());
+        assert!(encode(t, Some(&west)).is_err() && encode(t.with_zone(Zone::Offset(0)), None).is_err());
+    }
+
+    #[test]
+    fn local_time_zone_with_daylight_saving() {
+        let z = ZoneRules::parse("60 202003290100 120 202010250100 60").unwrap();
+        for (month, hour, offset) in [(1, 13, 60), (7, 14, 120)] {
+            let t = Timestamp::new(2020, month, 15, 12, 0, 0, 0).unwrap().with_zone(Zone::Offset(0));
+            let w = scalar_wire(&t.into(), &SqlType::TimestampLtz, (873, 2000, Some(&z))).unwrap();
+            let Value::Timestamp(v) = localize(scalar_value(w, 231, 873).unwrap(), 231, Some(&z)) else { panic!() };
+            assert_eq!((v.hour, v.zone, v.unix_seconds()), (hour, Zone::Offset(offset), t.unix_seconds()));
+        }
     }
 
     #[test]

@@ -464,7 +464,7 @@ fn value_locator(len: usize) -> [u8; 40] {
 }
 
 /// Encodes the row data for every iteration of an execute.
-pub fn encode_rows(slots: &[Slot], iterations: usize, cs: Charsets, wire: Wire) -> Result<Vec<u8>> {
+pub(crate) fn encode_rows(slots: &[Slot], iterations: usize, cs: Charsets, wire: Wire) -> Result<Vec<u8>> {
     let mut w = Writer::with(wire);
     // LONG values must follow all others.
     let long = |s: &Slot| matches!(s.ty, SqlType::Long | SqlType::LongRaw);

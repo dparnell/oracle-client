@@ -205,6 +205,12 @@ be executed again and again. The connection also keeps the cursors of the last `
 A conversion that would lose information, for example 1.5 to `i32`, is an error. Oracle does not distinguish empty strings from null.
 `TIMESTAMP WITH LOCAL TIME ZONE` arrives as an exact moment with the *database's* offset as `zone`; use `to_char` or `at time zone` in SQL to have it in the
 session's zone (`Config::time_zone`). When you send a timestamp without a zone, the server takes it as the session's time.
+If the database's zone is a named one with daylight saving time, each value has the offset of its own date, by the rules of the server. Such databases store
+local time, so of the hour that occurs twice in autumn the second one is meant.
+
+Text of columns is converted by the server. Inside objects and in direct path loads the client has to do it. For most character sets it knows how;
+for East Asian and other multi-byte sets except Unicode it asks the server for the conversion of every character, once per process and character set, when the first type with
+text in it is used or the first text outside ASCII is loaded. That took about half a second with the server tried.
 
 ## PL/SQL
 

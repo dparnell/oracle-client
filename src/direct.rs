@@ -4,6 +4,7 @@ use crate::error::{Error, Result};
 use crate::exec::read_describe_fields;
 use crate::rpc::{msg, op};
 use crate::statement::{Column, ToBind};
+use crate::ttc::charset;
 use crate::ttc::codec::Read;
 use crate::types::value::scalar_wire;
 use crate::types::{SqlType, Value};
@@ -262,6 +263,9 @@ impl DirectLoad {
             SqlType::Blob | SqlType::LongRaw => SqlType::Raw,
             t => t.clone(),
         };
+        if matches!((v, &ty), (Value::Text(t), SqlType::Varchar | SqlType::Char) if !charset::plain(t, cs.0)) {
+            self.conn.prepare_text()?;
+        }
         let mut w = scalar_wire(v, &ty, cs).map_err(|e| Error::Convert(format!("column {}: {e}", c.name)))?;
         if matches!(ty, SqlType::Timestamp | SqlType::TimestampLtz) && w.len() == 11 && w.ends_with(&[0; 4]) {
             // Databases store whole seconds without a fraction, and 9i takes the two forms for different times.

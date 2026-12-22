@@ -2,6 +2,9 @@
 //! images and direct path rows is not, so the client converts it.
 use super::caps::{AL16UTF16, AL32UTF8, UTF8};
 use crate::error::{Error, Result};
+use crate::{Bind, Connection, SqlType};
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock, RwLock};
 
 /// Upper halves of the single-byte character sets, by Oracle character set id. NUL marks an
 /// unassigned code.
@@ -42,12 +45,13 @@ fn table(charset: u16) -> Option<&'static str> {
 
 /// Decodes text in a character set that can appear on the wire.
 pub fn decode_text(b: &[u8], charset: u16) -> String {
-    if b.is_ascii() && charset != AL16UTF16 {
+    if b.is_ascii() && !matches!(charset, AL16UTF16 | JA16EUCYEN | JA16SJISYEN) {
         return String::from_utf8_lossy(b).into_owned();
     }
     match charset {
         AL16UTF16 => String::from_utf16_lossy(&b.chunks(2).map(|c| u16::from_be_bytes([c[0], c.get(1).copied().unwrap_or(0)])).collect::<Vec<_>>()),
         UTF8 => decode_cesu8(b),
+        AL32UTF8 => String::from_utf8_lossy(b).into_owned(),
         _ => match table(charset) {
             Some(t) => {
                 let high: Vec<char> = t.chars().collect();
@@ -58,26 +62,213 @@ pub fn decode_text(b: &[u8], charset: u16) -> String {
                     })
                     .collect()
             }
-            None => String::from_utf8_lossy(b).into_owned(),
+            None => match learned(charset) {
+                Some(m) => m.decode(b),
+                None => String::from_utf8_lossy(b).into_owned(),
+            },
         },
     }
 }
 
-/// Encodes text. Characters missing from a single-byte character set become `?`, as they do when
+/// Encodes text. Characters missing from the character set are replaced, by `?` in single-byte sets, as they are when
 /// the server converts.
 pub fn encode_text(s: &str, charset: u16) -> Result<Vec<u8>> {
-    if s.is_ascii() && charset != AL16UTF16 {
+    if charset != AL16UTF16 && plain(s, charset) {
         return Ok(s.as_bytes().to_vec());
     }
     Ok(match charset {
         AL32UTF8 => s.as_bytes().to_vec(),
         AL16UTF16 => s.encode_utf16().flat_map(u16::to_be_bytes).collect(),
         UTF8 => encode_cesu8(s),
+        _ if table(charset).is_none() && learned(charset).is_some() => learned(charset).unwrap().encode(s),
         _ => {
             let high: Vec<char> = table(charset).ok_or_else(|| Error::Convert(format!("text outside ASCII cannot be converted to database character set {charset}")))?.chars().collect();
             s.chars().map(|c| if c.is_ascii() { c as u8 } else { high.iter().position(|&h| h == c).map_or(b'?', |i| i as u8 + 0x80) }).collect()
         }
     })
+}
+
+/// Sets in which the backslash is a yen sign.
+const JA16EUCYEN: u16 = 831;
+const JA16SJISYEN: u16 = 834;
+const ZHS32GB18030: u16 = 854;
+
+/// Whether the text is the same bytes in all sets but UTF-16.
+pub fn plain(s: &str, charset: u16) -> bool {
+    s.is_ascii() && !matches!(charset, JA16EUCYEN | JA16SJISYEN)
+}
+
+/// Whether text can be converted without [`learn`].
+pub fn known(charset: u16) -> bool {
+    matches!(charset, AL32UTF8 | UTF8 | AL16UTF16) || table(charset).is_some() || learned(charset).is_some()
+}
+
+/// A multi-byte character set, as a server converts it.
+struct Multibyte {
+    id: u16,
+    /// Per character below U+10000 its code as a big-endian number.
+    codes: Vec<u32>,
+    /// Text of the codes of one byte, and of two.
+    single: Vec<Option<char>>,
+    double: HashMap<u16, String>,
+    /// Characters of the longer codes.
+    long: HashMap<u32, char>,
+    /// Codes of characters from U+10000 on.
+    high: HashMap<char, u32>,
+    replacement: u32,
+}
+
+/// The learned sets. They are the same for all connections and stay for the life of the process.
+fn sets() -> &'static RwLock<HashMap<u16, Arc<Multibyte>>> {
+    static SETS: OnceLock<RwLock<HashMap<u16, Arc<Multibyte>>>> = OnceLock::new();
+    SETS.get_or_init(Default::default)
+}
+
+fn learned(charset: u16) -> Option<Arc<Multibyte>> {
+    sets().read().unwrap().get(&charset).cloned()
+}
+
+/// Has the server convert every character of its character set, which takes about a second. The result is by
+/// construction the same as for ordinary columns; published tables differ from Oracle's in many characters.
+/// `name` selects another set than that of the database, for tests.
+pub fn learn(conn: &Connection, id: u16, name: Option<&str>) -> Result<()> {
+    let (to_text, to_raw) = match name {
+        None => ("utl_raw.cast_to_varchar2(".to_string(), "utl_raw.cast_to_raw(:t)".to_string()),
+        Some(n) => ("utl_i18n.raw_to_char(".to_string(), format!("utl_i18n.string_to_raw(:t, '{n}')")),
+    };
+    let cs = name.map_or(String::new(), |n| format!(", '{n}'"));
+    // Blanks at the end complete the first bytes of longer codes, which would fail with ORA-29275 or ORA-01890.
+    let sql = format!(
+        "select n, {to_text}hextoraw(case when n < 256 then to_char(n, 'FM0X') else to_char(n, 'FM0XXX') end || '20202020'){cs}) t \
+         from (select level - 1 n from dual connect by level <= 65536) where n < 256 or n >= 32768 and mod(n, 256) >= 48"
+    );
+    let mut m = Multibyte { id, codes: vec![0; 0x10000], single: vec![None; 256], double: HashMap::new(), long: HashMap::new(), high: HashMap::new(), replacement: b'?' as u32 };
+    for row in conn.prepare(&sql).fetch_size(2000).query(&())? {
+        let row = row?;
+        let (n, t) = (row.get::<u32>(0)?, row.get::<Option<String>>(1)?.unwrap_or_default());
+        m.add(n, &t);
+    }
+    let chars: Vec<char> = (2..0x10000).filter_map(char::from_u32).chain(['\u{10fffd}']).chain((0x20000..0x2fa20).filter_map(char::from_u32)).collect();
+    let mut st = conn.prepare(&format!("begin :o := {to_raw}; end;"));
+    for part in chars.chunks(2048) {
+        // No code contains the byte 1.
+        let text: String = part.iter().flat_map(|&c| [c, '\u{1}']).collect();
+        let r = st.execute(&crate::named! { "t" => text, "o" => Bind::out_sized(SqlType::Raw, 32767) })?;
+        let bytes: Vec<u8> = r.out("o")?;
+        let codes: Vec<&[u8]> = bytes.split(|&b| b == 1).collect();
+        if codes.len() != part.len() + 1 {
+            return Err(Error::Convert(format!("cannot learn the database character set {id}")));
+        }
+        for (&c, code) in part.iter().zip(codes) {
+            m.set(c, code.iter().fold(0, |n, &b| n << 8 | b as u32));
+        }
+    }
+    // A code may stand for several characters. Which one it is read as, only the server knows.
+    let codes: Vec<u32> = m.long.keys().copied().collect();
+    let mut st = conn.prepare(&format!("begin :o := {to_text}:b{cs}); end;"));
+    for part in codes.chunks(4096) {
+        let bytes: Vec<u8> = part.iter().flat_map(|c| c.to_be_bytes().into_iter().skip_while(|&b| b == 0).chain([1])).collect();
+        let r = st.execute(&crate::named! { "b" => bytes, "o" => Bind::out_sized(SqlType::Varchar, 32767) })?;
+        for (&code, t) in part.iter().zip(r.out::<String>("o")?.split('\u{1}')) {
+            if let Some(c) = t.chars().next() {
+                m.long.insert(code, c);
+            }
+        }
+    }
+    sets().write().unwrap().insert(id, Arc::new(m));
+    Ok(())
+}
+
+impl Multibyte {
+    /// Takes the text of a code of one or two bytes, followed by four blanks.
+    fn add(&mut self, code: u32, text: &str) {
+        let Some(t) = text.strip_suffix("    ") else { return };
+        let mut chars = t.chars();
+        let (Some(c), rest) = (chars.next(), chars.as_str()) else { return };
+        if c == char::REPLACEMENT_CHARACTER {
+            return;
+        }
+        if code < 256 {
+            if rest.is_empty() {
+                self.single[code as usize] = Some(c);
+            }
+        } else if (rest.is_empty() || rest == "\u{304}" || rest == "\u{30c}") && self.single[code as usize >> 8].is_none() {
+            self.double.insert(code as u16, t.into());
+        }
+    }
+
+    /// Takes the code of a character.
+    fn set(&mut self, c: char, code: u32) {
+        match c as u32 {
+            // Not assigned, and the first one from here on.
+            0x10fffd => self.replacement = code,
+            0x10000.. => {
+                if code != self.replacement && self.id != ZHS32GB18030 {
+                    self.high.insert(c, code);
+                }
+            }
+            n => {
+                self.codes[n as usize] = code;
+                if code > 0xffff {
+                    self.long.insert(code, c);
+                }
+            }
+        }
+    }
+
+    fn encode(&self, s: &str) -> Vec<u8> {
+        let mut out = Vec::with_capacity(s.len());
+        for c in s.chars() {
+            let code = match c as u32 {
+                n @ 0..=1 => n,
+                n @ 2..=0xffff => self.codes[n as usize],
+                n => match self.high.get(&c) {
+                    Some(&code) => code,
+                    None if self.id == ZHS32GB18030 => {
+                        // Counted in digits of base 10, 126, 10 and 126.
+                        let n = n - 0x10000;
+                        u32::from_be_bytes([0x90 + (n / 12600) as u8, 0x30 + (n / 1260 % 10) as u8, 0x81 + (n / 10 % 126) as u8, 0x30 + (n % 10) as u8])
+                    }
+                    None => self.replacement,
+                },
+            };
+            let b = code.to_be_bytes();
+            out.extend_from_slice(&b[b.iter().position(|&x| x != 0).unwrap_or(3)..]);
+        }
+        out
+    }
+
+    fn decode(&self, mut b: &[u8]) -> String {
+        let mut out = String::with_capacity(b.len() * 3 / 2);
+        while let Some(&lead) = b.first() {
+            let n = if let Some(c) = if lead < 2 { Some(lead as char) } else { self.single[lead as usize] } {
+                out.push(c);
+                1
+            } else if let Some((n, c)) = [4, 3].into_iter().find_map(|n| Some((n, self.long_char(b.get(..n)?)?))) {
+                out.push(c);
+                n
+            } else if let Some(t) = b.get(..2).and_then(|b| self.double.get(&u16::from_be_bytes([b[0], b[1]]))) {
+                out.push_str(t);
+                2
+            } else {
+                out.push(char::REPLACEMENT_CHARACTER);
+                // The second byte belongs to the bad code, unless it can stand alone.
+                if b.get(1).is_some_and(|&x| x >= 0x80) { 2 } else { 1 }
+            };
+            b = &b[n..];
+        }
+        out
+    }
+
+    fn long_char(&self, b: &[u8]) -> Option<char> {
+        let code = b.iter().fold(0, |n, &b| n << 8 | b as u32);
+        self.long.get(&code).copied().or_else(|| match *b {
+            [a @ 0x90..=0xe3, b @ 0x30..=0x39, c @ 0x81..=0xfe, d @ 0x30..=0x39] if self.id == ZHS32GB18030 => {
+                char::from_u32(0x10000 + (a - 0x90) as u32 * 12600 + (b - 0x30) as u32 * 1260 + (c - 0x81) as u32 * 10 + (d - 0x30) as u32)
+            }
+            _ => None,
+        })
+    }
 }
 
 fn encode_cesu8(s: &str) -> Vec<u8> {
@@ -116,7 +307,7 @@ fn decode_cesu8(b: &[u8]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -139,5 +330,97 @@ mod tests {
         assert_eq!(encode_text("😀", UTF8).unwrap().len(), 6);
         assert!(encode_text("日", 852).is_err());
         assert_eq!(encode_text("abc", 852).unwrap(), b"abc");
+    }
+
+    /// EUC-JP in small: one, two and three bytes.
+    fn small() -> Multibyte {
+        let mut m = Multibyte { id: 830, codes: vec![0; 0x10000], single: vec![None; 256], double: HashMap::new(), long: HashMap::new(), high: HashMap::new(), replacement: 0xa1a9 };
+        (0u32..0x80).for_each(|c| m.add(c, &format!("{}    ", c as u8 as char)));
+        for (code, text) in [(0xa4a2, "あ    "), (0xc6fc, "日    "), (0x8ea2, "｢    "), (0x8fa2, "\u{fffd}    "), (0xa4a3, "あ x"), (0xa4ab, "か\u{304}    "), (0xfdfd, "𠀋    "), (0xa4, " ")] {
+            m.add(code, text);
+        }
+        (2u32..0x80).for_each(|c| m.set(c as u8 as char, c));
+        for (c, code) in [('あ', 0xa4a2), ('日', 0xc6fc), ('丂', 0x8fb0a1), ('€', 0xa1a9), ('\u{10fffd}', 0xa1a9), ('𠀋', 0xfdfd), ('𠀌', 0xa1a9)] {
+            m.set(c, code);
+        }
+        m
+    }
+
+    /// Teaches this process a few characters of JA16EUC.
+    pub(crate) fn teach_japanese() {
+        sets().write().unwrap().insert(830, Arc::new(small()));
+    }
+
+    #[test]
+    fn learned_sets() {
+        let mut m = small();
+        let b = m.encode("a日あ丂𠀋😀€\0z");
+        assert_eq!(b, b"a\xc6\xfc\xa4\xa2\x8f\xb0\xa1\xfd\xfd\xa1\xa9\xa1\xa9\0z");
+        assert_eq!(m.decode(b"a\xc6\xfc\xa4\xa2\x8f\xb0\xa1\xfd\xfd\0z"), "a日あ丂𠀋\0z");
+        assert_eq!(m.decode(b"\xa4\xab\x8e\xa2"), "か\u{304}｢");
+        // Bad and incomplete codes.
+        assert_eq!(m.decode(b"\xa9\xa9a\xa9b\xa4"), "\u{fffd}a\u{fffd}b\u{fffd}");
+        // Beyond U+FFFF, GB18030 is a formula.
+        m.id = ZHS32GB18030;
+        assert_eq!(m.encode("\u{10000}😀\u{10ffff}"), b"\x90\x30\x81\x30\x94\x39\xfc\x36\xe3\x32\x9a\x35");
+        assert_eq!(m.decode(b"\x90\x30\x81\x30\x94\x39\xfc\x36\xe3\x32\x9a\x35"), "\u{10000}😀\u{10ffff}");
+        teach_japanese();
+        assert!(known(830) && !known(829));
+        assert_eq!(decode_text(&encode_text("日あ", 830).unwrap(), 830), "日あ");
+        assert!(plain("a", 830) && !plain("a", JA16SJISYEN));
+    }
+
+    /// Needs a database, given as for the tests in `tests/live.rs`.
+    #[test]
+    fn live_learned_sets_are_those_of_the_server() {
+        let Some(c) = crate::connection::tests::live() else { return };
+        let (id, version) = (c.charsets().0, c.protocol_version());
+        let all: Vec<char> = (32..0x10000).filter_map(char::from_u32).filter(|c| !(0xe000..0xf900).contains(&(*c as u32))).collect();
+        // The database's own set, which this client knows by itself.
+        learn(&c, id, None).unwrap();
+        let m = learned(id).unwrap();
+        for part in all.chunks(1000) {
+            let s: String = part.iter().filter(|&&c| table(id).is_none_or(|t| c.is_ascii() || t.contains(c))).collect();
+            let b = encode_text(&s, id).unwrap();
+            assert_eq!(m.encode(&s), b);
+            assert_eq!(m.decode(&b), s);
+        }
+        if version < 4 || id != AL32UTF8 {
+            return;
+        }
+        // Strings in all others, compared with what the server makes of them.
+        let sets = [(829, "JA16VMS"), (830, "JA16EUC"), (831, "JA16EUCYEN"), (832, "JA16SJIS"), (834, "JA16SJISYEN"), (837, "JA16EUCTILDE"), (838, "JA16SJISTILDE"), (840, "KO16KSC5601"), (845, "KO16KSCCS"), (846, "KO16MSWIN949"), (850, "ZHS16CGB231280"), (852, "ZHS16GBK"), (854, "ZHS32GB18030"), (860, "ZHT32EUC"), (865, "ZHT16BIG5"), (867, "ZHT16MSWIN950"), (868, "ZHT16HKSCS"), (992, "ZHT16HKSCS31")];
+        std::thread::scope(|s| {
+            for group in sets.chunks(5) {
+                let all = &all;
+                s.spawn(move || {
+                    let c = crate::connection::tests::live().unwrap();
+                    let supplementary = ['😀', '𠀋', '𠂊', '\u{10000}', '\u{10fffd}', '𨋢'];
+                    for (id, name) in group {
+                        let start = std::time::Instant::now();
+                        learn(&c, *id, Some(name)).unwrap();
+                        let took = start.elapsed();
+                        let m = learned(*id).unwrap();
+                        let mut st = c.prepare("begin :r := utl_i18n.string_to_raw(:t, :cs); :u := utl_i18n.raw_to_char(:r, :cs); end;");
+                        let (mut wrong, mut shown) = (0, vec![]);
+                        for part in all.chunks(1000).chain([&supplementary[..]]) {
+                            let t: String = part.iter().collect();
+                            let r = st.execute(&crate::named! { "r" => Bind::out_sized(SqlType::Raw, 32767), "t" => t.as_str(), "cs" => *name, "u" => Bind::out_sized(SqlType::Varchar, 32767) }).unwrap();
+                            let (raw, text): (Vec<u8>, String) = (r.out("r").unwrap(), r.out("u").unwrap());
+                            for (a, b) in m.decode(&raw).chars().zip(text.chars()).filter(|(a, b)| a != b) {
+                                wrong += 1;
+                                shown.push(format!("decode {a:?} for {b:?}"));
+                            }
+                            if m.encode(&t) != raw || m.decode(&raw).chars().count() != text.chars().count() {
+                                wrong += 1;
+                                shown.push(format!("block at {:?}", part[0]));
+                            }
+                        }
+                        println!("{name}: learned in {took:?}, {} codes, {wrong} differences {:?}", m.double.len() + m.long.len(), &shown[..shown.len().min(8)]);
+                        assert_eq!(wrong, 0, "{name}");
+                    }
+                });
+            }
+        });
     }
 }

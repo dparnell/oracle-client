@@ -9,6 +9,8 @@ use crate::rpc::{mode, msg, op, ClientInfo, Core, Logon};
 use crate::statement::{Executed, Params, Parsing, Row, Rows, Statement};
 use crate::ttc::codec::{Encoding, Read as _, Representations};
 use crate::types::object::{Attribute, Object, ObjectType, TypeKind};
+use crate::ttc::charset;
+use crate::types::datetime::{ZoneRules, ZONE_QUERY};
 use crate::types::value::{Charsets, SqlType, Value};
 use crate::Column;
 use std::collections::HashMap;
@@ -286,7 +288,7 @@ struct Inner {
     description: Description,
     ncharset: u16,
     charset: u16,
-    zone: OnceLock<i16>,
+    zone: OnceLock<ZoneRules>,
     garbage: Mutex<Garbage>,
     /// Least recently used first.
     cache: Mutex<Vec<(String, Parsing)>>,
@@ -453,27 +455,40 @@ impl Connection {
         Ok(self.lock()?.net.wire.reps)
     }
     /// Character sets of the database: ordinary and national.
-    pub(crate) fn charsets(&self) -> Charsets {
-        (self.0.charset, self.0.ncharset, self.0.zone.get().copied())
+    pub(crate) fn charsets(&self) -> Charsets<'_> {
+        (self.0.charset, self.0.ncharset, self.0.zone.get())
     }
     /// JSON as text that survives the conversion to the database character set.
     pub(crate) fn json_text(&self, j: &crate::types::Json) -> String {
         if matches!(self.0.charset, 871 | 873) { j.to_string() } else { j.to_ascii() }
     }
-    /// Offset of the database's time zone in minutes, asked for once.
-    pub(crate) fn db_zone(&self) -> Result<i16> {
-        if let Some(&z) = self.0.zone.get() {
+    /// Rules of the database's time zone, asked for once.
+    pub(crate) fn db_zone(&self) -> Result<&ZoneRules> {
+        if let Some(z) = self.0.zone.get() {
             return Ok(z);
         }
-        let s: String = self.query_row("select tz_offset(dbtimezone) from dual", &())?.map_or(Ok(String::new()), |r| r.get(0))?;
+        let s: String = self.query_row("select dbtimezone from dual", &())?.map_or(Ok(String::new()), |r| r.get(0))?;
         let s = s.trim_matches(|c: char| c == '\0' || c.is_whitespace());
         let parse = || {
             let (h, m) = s.trim_start_matches(['+', '-']).split_once(':')?;
             let n = h.parse::<i16>().ok()? * 60 + m.parse::<i16>().ok()?;
             Some(if s.starts_with('-') { -n } else { n })
         };
-        let z = parse().ok_or_else(|| Error::Convert(format!("unknown database time zone {s:?}")))?;
-        Ok(*self.0.zone.get_or_init(|| z))
+        let z = match parse() {
+            Some(minutes) => ZoneRules::fixed(minutes),
+            None => self.zone_rules(s)?,
+        };
+        Ok(self.0.zone.get_or_init(|| z))
+    }
+    /// The offsets that a named time zone has in this server.
+    fn zone_rules(&self, name: &str) -> Result<ZoneRules> {
+        let r = self.execute(ZONE_QUERY, &crate::named! { "z" => name, "o" => crate::Bind::out_sized(SqlType::Varchar, 32767) })?;
+        r.out::<Option<String>>("o")?.and_then(|s| ZoneRules::parse(&s)).ok_or_else(|| Error::Convert(format!("unknown database time zone {name:?}")))
+    }
+    /// Learns how the database's character set encodes text, if the client does not know it.
+    /// Values that the server does not convert need it: attributes of objects and direct path rows.
+    pub(crate) fn prepare_text(&self) -> Result<()> {
+        if charset::known(self.0.charset) { Ok(()) } else { charset::learn(self, self.0.charset, None) }
     }
     /// Learns the database's time zone if one of the columns needs it.
     pub(crate) fn zone_for(&self, columns: &[Column]) -> Result<()> {
@@ -800,8 +815,14 @@ impl Connection {
                 let r = self.query_row(sql, &[&schema, &name])?.ok_or_else(|| Error::Usage(format!("no collection type {key}")))?;
                 TypeKind::Collection { element: member(r.get(0usize)?, r.get(1usize)?, r.get(2usize)?, r.get(3usize)?)?, limit: r.get(4usize)? }
             }
-            _ if name == "XMLTYPE" => TypeKind::XmlType,
-            _ if name == "ANYDATA" && schema == "SYS" => TypeKind::AnyData,
+            _ if name == "XMLTYPE" => {
+                self.prepare_text()?;
+                TypeKind::XmlType
+            }
+            _ if name == "ANYDATA" && schema == "SYS" => {
+                self.prepare_text()?;
+                TypeKind::AnyData
+            }
             _ => TypeKind::Opaque,
         };
         let t = Arc::new(ObjectType { schema: schema.into(), name: name.into(), oid, version: 1, kind });
@@ -817,10 +838,13 @@ impl Connection {
             return Ok(if modifier.as_deref() == Some("REF") { SqlType::Ref(t) } else { SqlType::Object(t) });
         }
         Ok(match n.as_str() {
-            "VARCHAR2" | "VARCHAR" | "STRING" => if national { SqlType::NVarchar } else { SqlType::Varchar },
+            "VARCHAR2" | "VARCHAR" | "STRING" | "CHAR" if !national => {
+                self.prepare_text()?;
+                if n == "CHAR" { SqlType::Char } else { SqlType::Varchar }
+            }
+            "VARCHAR2" | "VARCHAR" | "STRING" => SqlType::NVarchar,
             "NVARCHAR2" => SqlType::NVarchar,
-            "CHAR" => if national { SqlType::NChar } else { SqlType::Char },
-            "NCHAR" => SqlType::NChar,
+            "CHAR" | "NCHAR" => SqlType::NChar,
             "RAW" => SqlType::Raw,
             "DATE" => SqlType::Date,
             "BINARY_FLOAT" => SqlType::BinaryFloat,
@@ -858,8 +882,43 @@ impl Connection {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::{Timestamp, Zone};
+
+    /// A connection to the database that `tests/live.rs` uses, if one is configured.
+    pub(crate) fn live() -> Option<Connection> {
+        let env = |n: &str| std::env::var(n).ok();
+        Some(Config::new(&env("ORA_USER")?, &env("ORA_PASSWORD")?, &env("ORA_CONNECT")?).connect().unwrap())
+    }
+
+    #[test]
+    fn live_zone_rules_are_those_of_the_server() {
+        let Some(c) = live() else { return };
+        // Some installations of 9i know no names at all.
+        if c.query_row("select tz_offset('Europe/Berlin') from dual", &()).is_err() {
+            return;
+        }
+        let sql = "select n, extract(timezone_hour from u) * 60 + extract(timezone_minute from u), extract(timezone_hour from l) * 60 + extract(timezone_minute from l) from \
+            (select n, from_tz(t, '+00:00') at time zone '{}' u, from_tz(t, '{}') l from \
+            (select n, cast(date '1970-01-01' + n / 24 as timestamp) t from (select (level - 1) * 168 + 12 n from dual connect by level <= 3000)))";
+        for zone in ["Europe/Berlin", "America/New_York", "Asia/Tokyo", "Australia/Sydney", "America/Sao_Paulo"] {
+            let rules = c.zone_rules(zone).unwrap();
+            for r in c.query(&sql.replace("{}", zone), &()).unwrap() {
+                let r = r.unwrap();
+                let t = Timestamp::from_unix(r.get::<i64>(0).unwrap() * 3600, 0, Zone::None).unwrap();
+                assert_eq!((rules.at(t.unix_seconds()), rules.at_local(&t)), (r.get(1).unwrap(), r.get(2).unwrap()), "{zone} {t}");
+            }
+        }
+        // Hours around the ends of summer time, and what the server takes a repeated hour for.
+        let rules = c.zone_rules("Europe/Berlin").unwrap();
+        for hour in 0..5 {
+            let t = Timestamp::new(2020, 10, 25, hour, 30, 0, 0).unwrap();
+            let sql = "select extract(timezone_hour from from_tz(cast(:1 as timestamp), 'Europe/Berlin')) * 60 from dual";
+            assert_eq!(rules.at_local(&t), c.query_row(sql, &[&t]).unwrap().unwrap().get::<i16>(0).unwrap(), "{t}");
+        }
+        assert!(c.zone_rules("No/Where").is_err());
+    }
 
     #[test]
     fn token_proof() {

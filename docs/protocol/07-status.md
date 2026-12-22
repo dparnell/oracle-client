@@ -27,8 +27,8 @@ Verified live: everything not listed here, on all as far as they have it, in the
 | DRCP get/release | the pool is not started on the servers |
 | changing passwords | not tried, in order not to change the account |
 | startup, shutdown | not tried: it would have stopped the instance. Preliminary logon neither |
-| databases with a time zone other than UTC | tested with constructed values. For a zone with daylight saving time, today's offset is used for all dates; Oracle advises against such zones |
-| databases in other character sets | text on the wire is AL32UTF8 regardless; object images and direct path depend on it. The client converts single-byte ISO 8859, Windows and DOS sets, UTF8, AL32UTF8 and AL16UTF16; text in objects is not converted properly for East Asian multi-byte sets |
+| databases with a time zone other than UTC | the servers here all have UTC, so the values themselves are tested with constructed images. The rules of named zones, with daylight saving, were compared with 10.2, 11.2 and 19.3 for five zones, week by week from 1970 to 2027 |
+| databases in other character sets | text on the wire is AL32UTF8 regardless; object images and direct path depend on the set. The client has tables for single-byte ISO 8859, Windows and DOS sets, knows the Unicode sets, and learns all others from the server. For 18 Japanese, Korean and Chinese sets the result was compared with the conversions of 19.3 for all characters up to U+FFFF except the private ones, without a difference. No database in such a set was available: it would be asked with `UTL_RAW.CAST_TO_VARCHAR2`, which is verified with the sets of the four servers |
 
 **Known limits**
 

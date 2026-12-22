@@ -26,6 +26,52 @@ pub struct Timestamp {
     pub zone: Zone,
 }
 
+/// The offsets of a time zone over the years.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ZoneRules {
+    /// Unix time from which an offset in minutes applies, in order; the first one applies before that too.
+    from: Vec<(i64, i16)>,
+}
+
+impl ZoneRules {
+    pub(crate) fn fixed(minutes: i16) -> ZoneRules {
+        ZoneRules { from: vec![(i64::MIN, minutes)] }
+    }
+    /// Reads `offset {YYYYMMDDHH24MI offset}`, times in UTC, as [`ZONE_QUERY`] returns it.
+    pub(crate) fn parse(s: &str) -> Option<ZoneRules> {
+        let mut words = s.split_ascii_whitespace();
+        let mut from = vec![(i64::MIN, words.next()?.parse().ok()?)];
+        while let Some(t) = words.next() {
+            let n = |r: std::ops::Range<usize>| t.get(r)?.parse::<i16>().ok();
+            let t = Timestamp::new(n(0..4)?, n(4..6)? as u8, n(6..8)? as u8, n(8..10)? as u8, n(10..12)? as u8, 0, 0).ok()?;
+            from.push((t.unix_seconds(), words.next()?.parse().ok()?));
+        }
+        Some(ZoneRules { from })
+    }
+    /// The offset at a moment.
+    pub(crate) fn at(&self, unix: i64) -> i16 {
+        self.from[self.from.partition_point(|f| f.0 <= unix).max(1) - 1].1
+    }
+    /// The offset at a local time. Of a time that occurs twice the second one is meant, as in the server.
+    pub(crate) fn at_local(&self, t: &Timestamp) -> i16 {
+        let local = t.with_zone(Zone::None).unix_seconds();
+        self.from.iter().rev().find(|f| local.saturating_sub(f.1 as i64 * 60) >= f.0).unwrap_or(&self.from[0]).1
+    }
+}
+
+/// Block that lists the offsets of the time zone `:z` in `:o`. The server knows its own rules best: they
+/// depend on its release and end around 2040. Its data has moments that it cannot convert (ORA-01878); these are passed over.
+pub(crate) const ZONE_QUERY: &str = "declare z varchar2(100) := :z; r varchar2(32767); d date := date '1900-01-01'; p number; o number; a number; b number; m number; \
+    function f(t date) return number is x timestamp with time zone; bad exception; pragma exception_init(bad, -1878); \
+    begin x := from_tz(cast(t as timestamp), '+00:00') at time zone z; return extract(timezone_hour from x) * 60 + extract(timezone_minute from x); \
+    exception when bad then return null; end; \
+    begin while d < date '2100-01-01' loop o := f(d); \
+    if p is null then r := o; p := o; \
+    elsif o <> p then a := 0; b := 1440; \
+    while b - a > 1 loop m := trunc((a + b) / 2); if f(d - 1 + m / 1440) = o then b := m; else a := m; end if; end loop; \
+    r := r || ' ' || to_char(d - 1 + b / 1440, 'YYYYMMDDHH24MI') || ' ' || o; p := o; end if; \
+    d := d + 1; end loop; :o := r; end;";
+
 pub(super) fn leap(y: i64) -> bool {
     y % 4 == 0 && (y % 100 != 0 || y % 400 == 0 || y < 1583)
 }
@@ -304,5 +350,22 @@ mod tests {
             assert_eq!(i.total_nanos(), n);
         }
         assert_eq!(IntervalDS::from_nanos(-93_784_000_000_005).unwrap().to_string(), "-01 02:03:04.000000005");
+    }
+
+    #[test]
+    fn zone_rules() {
+        // Berlin in 2020: summer time from 29 March 01:00 to 25 October 01:00 UTC.
+        let z = ZoneRules::parse("60 202003290100 120 202010250100 60").unwrap();
+        let t = |m, d, h, min| Timestamp::new(2020, m, d, h, min, 0, 0).unwrap();
+        for (local, offset) in [(t(1, 15, 12, 0), 60), (t(3, 29, 1, 59), 60), (t(3, 29, 3, 0), 120), (t(7, 1, 0, 0), 120), (t(10, 25, 1, 59), 120), (t(10, 25, 2, 30), 60), (t(12, 1, 0, 0), 60)] {
+            assert_eq!(z.at_local(&local), offset, "{local}");
+            assert_eq!(z.at(local.with_zone(Zone::Offset(offset)).unix_seconds()), offset, "{local}");
+        }
+        // West of Greenwich, and a zone that changed for good.
+        let z = ZoneRules::parse("-300 202003080700 -240").unwrap();
+        assert_eq!((z.at_local(&t(3, 8, 1, 59)), z.at_local(&t(3, 8, 3, 0))), (-300, -240));
+        assert_eq!(ZoneRules::fixed(-90).at_local(&t(1, 1, 0, 0)), -90);
+        assert_eq!(ZoneRules::fixed(-90).at(i64::MIN), -90);
+        assert!(ZoneRules::parse("").is_none() && ZoneRules::parse("60 2020 0").is_none());
     }
 }

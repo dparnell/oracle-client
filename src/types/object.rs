@@ -1,4 +1,5 @@
 //! User-defined types: objects, collections and opaque types, and their linearised image.
+use super::datetime::ZoneRules;
 use super::value::{localize, scalar_value, scalar_wire, Charsets, FromValue, SqlType, Value};
 use crate::connection::Connection;
 use crate::error::{Error, Result};
@@ -298,10 +299,10 @@ struct Reader<'a> {
     b: &'a [u8],
     conn: Option<&'a Connection>,
     /// Implicit and national character sets of the image.
-    charsets: Charsets,
+    charsets: Charsets<'a>,
 }
 
-impl Reader<'_> {
+impl<'a> Reader<'a> {
     fn take(&mut self, n: usize) -> Result<&[u8]> {
         if n > self.b.len() {
             return Err(Error::proto("truncated object image"));
@@ -442,8 +443,11 @@ impl Reader<'_> {
     }
 
     /// The database's time zone, asked for if the type needs it.
-    fn zone(&self, dty: u8) -> Result<Option<i16>> {
-        self.conn.filter(|_| dty == 231).map(Connection::db_zone).transpose()
+    fn zone(&self, dty: u8) -> Result<Option<&'a ZoneRules>> {
+        match self.charsets.2 {
+            None => self.conn.filter(|_| dty == 231).map(Connection::db_zone).transpose(),
+            z => Ok(z),
+        }
     }
 
     fn structure(&mut self, ty: &SqlType, lead: u8, depth: u8) -> Result<Value> {
@@ -492,6 +496,26 @@ mod tests {
         assert_eq!(round(&o), o);
         assert_eq!(o.get::<i32>("x").unwrap(), 1);
         assert!(o.get::<i32>("nope").is_err());
+    }
+
+    #[test]
+    fn text_and_times_of_the_database() {
+        use crate::types::{Timestamp, Zone};
+        crate::ttc::charset::tests::teach_japanese();
+        // Berlin's summer of 2020.
+        let zone = ZoneRules::parse("60 202003290100 120 202010250100 60").unwrap();
+        let cs = (830, 2000, Some(&zone));
+        let t = ty("P", attrs(&[("S", SqlType::Varchar), ("N", SqlType::NVarchar), ("T", SqlType::TimestampLtz)]));
+        for (month, hour, offset) in [(1, 13, 60), (7, 14, 120)] {
+            let noon = Timestamp::new(2020, month, 15, 12, 0, 0, 0).unwrap().with_zone(Zone::Offset(0));
+            let image = t.with_values(vec!["日あa".into(), "日".into(), noon.into()]).unwrap().image(cs).unwrap();
+            let expected = [&b"\x05\xc6\xfc\xa4\xa2a\x02\x65\xe5\x0b"[..], &[120, 120, month, 15, hour + 1, 1, 1]].concat();
+            assert!(image.windows(expected.len()).any(|w| w == expected), "{image:02x?}");
+            let o = Object::from_image(None, &t, &image, cs).unwrap();
+            assert_eq!((o.get::<String>("s").unwrap(), o.get::<String>("n").unwrap()), ("日あa".into(), "日".into()));
+            let v = o.get::<Timestamp>("t").unwrap();
+            assert_eq!((v.hour, v.zone, v.unix_seconds()), (hour, Zone::Offset(offset), noon.unix_seconds()));
+        }
     }
 
     #[test]
