@@ -36,11 +36,18 @@ impl Word<'_> {
 #[derive(Debug, Clone)]
 pub struct Words<'a> {
     rest: &'a str,
+    /// Quotes that are not closed belong to an ordinary word instead of being a mistake.
+    lenient: bool,
 }
 
 impl<'a> Words<'a> {
     pub fn new(text: &'a str) -> Words<'a> {
-        Words { rest: text.trim() }
+        Words { rest: text.trim(), lenient: false }
+    }
+
+    /// Words of `SET`, where only [`Words::next_text`] insists on closed quotes.
+    pub fn lenient(text: &'a str) -> Words<'a> {
+        Words { lenient: true, ..Words::new(text) }
     }
 
     /// Everything not consumed yet.
@@ -56,18 +63,28 @@ impl<'a> Words<'a> {
     pub fn next(&mut self) -> Result<Option<Word<'a>>, Message> {
         let s = self.rest;
         let Some(first) = s.chars().next() else { return Ok(None) };
-        let (text, length, quoted) = if first == '\'' || first == '"' {
-            let (text, length) = unquote(s, first).ok_or_else(|| {
+        let quoted = if first == '\'' || first == '"' { unquote(s, first) } else { None };
+        let (text, length, quoted) = match quoted {
+            Some((text, length)) => (text, length, true),
+            None if (first == '\'' || first == '"') && !self.lenient => {
                 let shown = excerpt(s);
-                sp2!(0, "{shown} missing terminating quote ({first}).")
-            })?;
-            (text, length, true)
-        } else {
-            let end = s.find(char::is_whitespace).unwrap_or(s.len());
-            (s[..end].to_string(), end, false)
+                return Err(sp2!(0, "{shown} missing terminating quote ({first})."));
+            }
+            None => {
+                let end = s.find(char::is_whitespace).unwrap_or(s.len());
+                (s[..end].to_string(), end, false)
+            }
         };
         self.rest = s[length..].trim_start();
         Ok(Some(Word { text, raw: &s[..length], quoted }))
+    }
+
+    /// The next word where a text is expected.
+    pub fn next_text(&mut self) -> Result<Option<Word<'a>>, Message> {
+        let lenient = std::mem::take(&mut self.lenient);
+        let word = self.next();
+        self.lenient = lenient;
+        word
     }
 
     /// The next word without consuming it. An unterminated string counts as no word.

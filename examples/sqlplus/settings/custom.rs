@@ -190,8 +190,8 @@ pub(super) fn set_colsep(app: &mut SqlPlus, words: &mut Words) -> Outcome {
     if words.is_empty() {
         return Err(Failure::Usage("Usage: SET COLSEP { \" \" | text}".into()));
     }
-    app.settings.column_separator = string(words, 80)?;
-    Ok(())
+    let result = string(words, 80).map(|text| app.settings.column_separator = text);
+    retry_as_option(app, words, result)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -709,7 +709,6 @@ impl Default for Markup {
 impl Markup {
     /// Reads the options of `SET MARKUP` and of the command line's `-MARKUP`.
     pub fn parse(&mut self, words: &mut Words, usage: &str) -> Outcome {
-        const TEXT: usize = 2000;
         if words.is_empty() {
             return Err(missing("markup", usage));
         }
@@ -720,31 +719,47 @@ impl Markup {
         if words.is_empty() {
             return Err(missing("html", usage));
         }
-        let mut found = false;
-        loop {
+        let result = self.parse_html(words, usage);
+        if result.is_err() {
+            // The original forgets all the options after a mistake.
+            *self = Markup {
+                html: false,
+                head: String::new(),
+                body: String::new(),
+                table: String::new(),
+                spool: false,
+                entity_map: false,
+                preformat: false,
+            };
+        }
+        result
+    }
+
+    fn parse_html(&mut self, words: &mut Words, usage: &str) -> Outcome {
+        let text = |words: &mut Words| if words.is_empty() { Err(Failure::Usage(usage.into())) } else { string(words, 2000) };
+        let switch = |words: &mut Words| switch("", words).map_err(|_| Failure::Usage(usage.into()));
+        while !words.is_empty() {
             if words.accept(ON) {
                 self.html = true;
             } else if words.accept(OFF) {
                 self.html = false;
             } else if words.accept(Keyword("head", 4)) {
-                self.head = string(words, TEXT)?;
+                self.head = text(words)?;
             } else if words.accept(Keyword("body", 4)) {
-                self.body = string(words, TEXT)?;
+                self.body = text(words)?;
             } else if words.accept(Keyword("table", 3)) {
-                self.table = string(words, TEXT)?;
+                self.table = text(words)?;
             } else if words.accept(Keyword("entmap", 4)) {
-                self.entity_map = switch("entmap", words)?;
+                self.entity_map = switch(words)?;
             } else if words.accept(Keyword("spool", 3)) {
-                self.spool = switch("spool", words)?;
+                self.spool = switch(words)?;
             } else if words.accept(Keyword("preformat", 3)) {
-                self.preformat = switch("preformat", words)?;
-            } else if found || words.is_empty() {
-                return Ok(());
+                self.preformat = switch(words)?;
             } else {
                 return Err(unknown(&words.next()?.map(|w| w.text).unwrap_or_default()));
             }
-            found = true;
         }
+        Ok(())
     }
 
     fn show(&self, preformat: &str) -> String {
@@ -763,7 +778,19 @@ impl Markup {
 
 pub(super) fn set_markup(app: &mut SqlPlus, words: &mut Words) -> Outcome {
     const USAGE: &str = "Usage: SET MARKUP HTML [ON|OFF] [HEAD text] [BODY text]\n [TABLE text] [ENTMAP {ON|OFF}] [SPOOL {ON|OFF}] [PRE[FORMAT] {ON|OFF}]";
-    app.settings.markup.parse(words, USAGE)
+    let result = app.settings.markup.parse(words, USAGE);
+    retry_as_option(app, words, result)
+}
+
+/// Some options report a string without its closing quote and leave it to be taken for the next option.
+fn retry_as_option(app: &mut SqlPlus, words: &Words, result: Outcome) -> Outcome {
+    match result {
+        Err(failure) if words.clone().next_text().is_err() => {
+            app.report(failure);
+            Ok(())
+        }
+        _ => result,
+    }
 }
 
 pub(super) fn show_markup(app: &mut SqlPlus) -> Outcome<String> {
@@ -927,12 +954,17 @@ pub(super) fn set_xquery(app: &mut SqlPlus, words: &mut Words) -> Outcome {
         return Err(missing("xquery", USAGE));
     }
     let options = &mut app.settings.xquery;
+    let text = |words: &mut Words, option: &mut String| -> Outcome {
+        option.clear();
+        *option = words.next_text()?.ok_or_else(usage)?.text;
+        Ok(())
+    };
     if words.accept(Keyword("baseuri", 0)) {
-        options.base_uri.clear();
-        options.base_uri = words.next()?.ok_or_else(usage)?.text;
+        let result = text(words, &mut options.base_uri);
+        return retry_as_option(app, words, result);
     } else if words.accept(Keyword("context", 0)) {
-        options.context.clear();
-        options.context = words.next()?.ok_or_else(usage)?.text;
+        let result = text(words, &mut options.context);
+        return retry_as_option(app, words, result);
     } else if words.accept(Keyword("node", 0)) {
         options.node = words.accept_from(NODES).ok_or_else(usage)?;
     } else if words.accept(Keyword("ordering", 0)) {

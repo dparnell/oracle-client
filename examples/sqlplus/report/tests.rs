@@ -98,22 +98,45 @@ rows                           4",
 #[test]
 fn skipped_lines_continue_on_the_next_page() {
     check(
-        "set pagesize 5\nset heading off\nset newpage none\nttitle left '--'\nbreak on deptno skip 3",
+        "set pagesize 6\nset underline off\nset newpage none\nttitle left '--'\nbreak on deptno skip 3",
         "--
+    DEPTNO ENAME             SAL
         10 CLARK            2450
            KING             5000
 
 
 --
+    DEPTNO ENAME             SAL
 
         20 SMITH             800
            FORD
 
 --
+    DEPTNO ENAME             SAL
 
 
         30 MARTIN           1250
 
+
+",
+    );
+}
+
+#[test]
+fn no_page_starts_with_skipped_lines_without_headings() {
+    let commands = "set pagesize 4\nset heading off\nset newpage 1\nbreak on deptno skip 2";
+    check(
+        commands,
+        "
+        10 CLARK            2450
+           KING             5000
+
+
+        20 SMITH             800
+           FORD
+
+
+        30 MARTIN           1250
 
 ",
     );

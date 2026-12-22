@@ -1,13 +1,17 @@
 //! `SHOW` options that query the data dictionary.
 use crate::app::SqlPlus;
 use crate::message::{not_connected, sp2, Outcome};
+use crate::settings::RecordSeparator;
 use oraclient::Params;
 
 impl SqlPlus {
     /// Prints the rows of a query of SQL*Plus itself. Its columns have predefined formats.
     fn show_query(&mut self, sql: &str, parameters: &impl Params) -> Outcome<u64> {
         let rows = self.session.as_ref().ok_or_else(not_connected)?.connection.query(sql, parameters)?;
-        self.show_rows(rows, false)
+        let separator = std::mem::replace(&mut self.settings.record_separator, RecordSeparator::Off);
+        let shown = self.show_rows(rows, false);
+        self.settings.record_separator = separator;
+        shown
     }
 
     /// `SHOW PARAMETERS [text]`
@@ -21,7 +25,7 @@ impl SqlPlus {
              WHERE UPPER(NAME) LIKE UPPER(:NMBIND_SHOW_OBJ) ORDER BY NAME_COL_PLUS_SHOW_PARAM,ROWNUM"
         );
         if self.show_query(&sql, &(pattern(name),))? == 0 {
-            self.out.message("");
+            self.page.count(1);
         }
         Ok(())
     }
@@ -40,13 +44,23 @@ impl SqlPlus {
             "SELECT ORIGINAL_NAME ORIGNAME_PLUS_SHOW_RECYC,OBJECT_NAME OBJECTNAME_PLUS_SHOW_RECYC,TYPE OBJTYPE_PLUS_SHOW_RECYC,\
              DROPTIME DROPTIME_PLUS_SHOW_RECYC FROM USER_RECYCLEBIN WHERE CAN_UNDROP='YES'";
         self.connected("SHOW RECYCLEBIN")?;
-        match name {
+        // The report has a layout of its own, without pages.
+        let settings = self.settings.clone();
+        let titles = std::mem::take(&mut self.titles);
+        self.settings.page_size = 20_000;
+        self.settings.new_page = None;
+        self.settings.heading = true;
+        self.settings.underline = Some('-');
+        self.settings.column_separator = " ".into();
+        let shown = match name {
             Some(n) => {
-                self.show_query(&format!("{SQL} AND ORIGINAL_NAME = UPPER(:NMBIND_SHOW_OBJ) ORDER BY ORIGINAL_NAME"), &(n,))?;
+                self.show_query(&format!("{SQL} AND ORIGINAL_NAME = UPPER(:NMBIND_SHOW_OBJ) ORDER BY ORIGINAL_NAME"), &(n,))
             }
-            None => {
-                self.show_query(&format!("{SQL} ORDER BY ORIGINAL_NAME"), &())?;
-            }
+            None => self.show_query(&format!("{SQL} ORDER BY ORIGINAL_NAME"), &()),
+        };
+        (self.settings, self.titles) = (settings, titles);
+        if shown? == 0 {
+            self.page.count(1);
         }
         Ok(())
     }
@@ -64,13 +78,14 @@ impl SqlPlus {
     /// `SHOW SGA`
     pub fn show_sga(&mut self) -> Outcome<String> {
         // The report has no headings.
+        self.out.blank_lines(1);
         let page_size = std::mem::replace(&mut self.settings.page_size, 0);
         let result = self.show_query("SELECT DECODE(null,'','Total System Global Area','') NAME_COL_PLUS_SHOW_SGA, SUM(VALUE), DECODE (null,'', 'bytes','') units_col_plus_show_sga \
              FROM V$SGA UNION ALL SELECT NAME NAME_COL_PLUS_SHOW_SGA, VALUE, DECODE (null,'', 'bytes','') units_col_plus_show_sga FROM V$SGA",
             &(),
         );
         self.settings.page_size = page_size;
-        result?;
+        self.page.restart(page_size, result?);
         Ok(String::new())
     }
 }

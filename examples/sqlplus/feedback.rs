@@ -177,6 +177,7 @@ impl SqlPlus {
         }
         if self.settings.feedback > 0 {
             if let Some(text) = sentence(sql, rows) {
+                self.page.count(3);
                 self.out.notice(&text);
             }
         }
@@ -184,7 +185,7 @@ impl SqlPlus {
 
     /// `SHOW ERRORS [type [schema.]name]`
     pub fn show_errors(&mut self, args: &str) -> Outcome {
-        const USAGE: &str = "Usage: SHOW ERRORS [{ FUNCTION | PROCEDURE | PACKAGE |\n   PACKAGE BODY | TRIGGER | VIEW \n   | TYPE | TYPE BODY | DIMENSION \n   | JAVA SOURCE | JAVA CLASS } [schema.]name]";
+        const USAGE: &str = "Usage: SHOW ERRORS [{ FUNCTION | PROCEDURE | PACKAGE |\n   PACKAGE BODY | TRIGGER | VIEW\n   | TYPE | TYPE BODY | DIMENSION\n   | JAVA SOURCE | JAVA CLASS } [schema.]name]";
         const KINDS: &[&str] = &[
             "FUNCTION",
             "PROCEDURE",

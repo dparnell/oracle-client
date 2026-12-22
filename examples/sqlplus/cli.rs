@@ -8,6 +8,9 @@ use crate::session::Logon;
 use crate::settings::{compatibility_version, is_supported_version, Markup};
 use std::path::Path;
 
+const MARKUP_USAGE: &str = "Usage: [-M[ARKUP] \"HTML [ON|OFF] [HEAD text] [BODY text]\n  \
+     [TABLE text] [ENTMAP {ON|OFF}] [SPOOL {ON|OFF}] [PRE[FORMAT] {ON|OFF}]\"";
+
 const USAGE: &str = include_str!("usage.txt");
 
 /// What the arguments ask for.
@@ -72,9 +75,10 @@ impl Arguments {
             } else if is(&a, "-m", "-markup") {
                 let text = value();
                 let mut markup = Markup::default();
-                markup
-                    .parse(&mut Words::new(&text), "")
-                    .map_err(|_| sp2!(158, "unknown -MARKUP option \"{text}\"").to_string())?;
+                markup.parse(&mut Words::lenient(&text), MARKUP_USAGE).map_err(|failure| match failure {
+                    Failure::Command(m) => m.to_string(),
+                    _ => MARKUP_USAGE.to_string(),
+                })?;
                 parsed.markup = Some(markup);
             } else {
                 return Err(String::new());

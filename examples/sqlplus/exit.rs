@@ -175,13 +175,15 @@ impl SqlPlus {
         match reaction {
             Reaction::Continue(ending) => {
                 let Some(session) = &self.session else { return };
-                let result = match ending {
-                    Some(Ending::Commit) => session.connection.commit(),
-                    Some(Ending::Rollback) => session.connection.rollback(),
-                    None => Ok(()),
+                let (result, text) = match ending {
+                    Some(Ending::Commit) => (session.connection.commit(), "Commit complete."),
+                    Some(Ending::Rollback) => (session.connection.rollback(), "Rollback complete."),
+                    None => return,
                 };
-                if let Err(e) = result {
-                    self.show_error(&e, "");
+                match result {
+                    Err(e) => self.show_error(&e, ""),
+                    Ok(()) if self.settings.feedback > 0 => self.out.notice(text),
+                    Ok(()) => {}
                 }
             }
             Reaction::Exit { status } => self.leave(&status, os_code),

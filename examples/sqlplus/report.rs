@@ -8,7 +8,7 @@ use crate::message::Outcome;
 use crate::nls::XML;
 use crate::output::escape_html;
 use crate::settings::{RecordSeparator, Settings};
-use crate::titles::{PagedTitle, Place, TitleValue, TitleValues};
+use crate::titles::{PagedTitle, Place, TitleLine, TitleValue, TitleValues};
 use oraclient::{Column, Number, SqlType, TypeKind, Value};
 
 /// Position in the current page.
@@ -19,12 +19,19 @@ pub struct Page {
     left: i64,
     /// The next line belongs on a new page although more would fit.
     ended: bool,
+    /// The bottom title was printed.
+    closed: bool,
 }
 
 impl Page {
     /// Counts lines that were printed after a report.
     pub fn count(&mut self, lines: i64) {
         self.left -= lines;
+    }
+
+    /// Position after a report without pages.
+    pub fn restart(&mut self, page_size: u32, rows: u64) {
+        self.left = i64::from(page_size) - rows as i64 - 1;
     }
 
     /// The current line, for `SHOW LNO` and `SQL.LNO`.
@@ -246,6 +253,8 @@ pub struct Report {
     /// Rows are only counted, for `SET AUTOTRACE TRACEONLY`.
     hidden: bool,
     html_table: bool,
+    /// The page has a new HTML table without any row.
+    empty_table: bool,
 }
 
 impl Report {
@@ -265,7 +274,17 @@ impl Report {
             app.page = Page::default();
         }
         let groups = groups(app, &layouts);
-        Report { layouts, lines, groups, previous: Vec::new(), rows: 0, show_all: true, hidden, html_table: false }
+        Report {
+            layouts,
+            lines,
+            groups,
+            previous: Vec::new(),
+            rows: 0,
+            show_all: true,
+            hidden,
+            html_table: false,
+            empty_table: false,
+        }
     }
 
     pub fn rows(&self) -> u64 {
@@ -291,6 +310,12 @@ impl Report {
             for (_, column, values) in &mut g.computes {
                 values.add(&fields[*column].value);
             }
+        }
+        if self.rows == 1 && app.settings.embedded && app.page.number > 0 && !self.is_page_full(app) {
+            self.embed(app)?;
+        }
+        if app.out.has_tables() && !self.html_table && self.rows > 1 {
+            app.page.left = 0;
         }
         self.ensure_page(app)?;
         let repeated = |i: usize| {
@@ -329,12 +354,9 @@ impl Report {
         Ok(())
     }
 
-    /// Continues after something else was printed between rows.
+    /// Makes room for something else between rows.
     pub fn interrupt(&mut self, app: &mut SqlPlus) {
-        if self.html_table {
-            self.end_html_table(app);
-            app.page.left = 0;
-        }
+        self.end_html_table(app);
     }
 
     /// Ends the report after the last row.
@@ -345,10 +367,12 @@ impl Report {
         self.end_groups(app, 0, true)?;
         if app.titles.footer.on {
             if app.titles.footer.page {
-                self.start_page(app)?;
+                self.open_page(app)?;
+            } else {
+                self.ensure_page(app)?;
             }
             if app.out.has_tables() {
-                self.title_below_table(app, Place::Footer);
+                self.title_in_table(app, Place::Footer);
             } else {
                 self.print_title(app, Place::Footer);
             }
@@ -383,12 +407,28 @@ impl Report {
             } else if !app.out.has_tables() {
                 let skip = self.groups[i].spec.skip;
                 if continues {
-                    (0..skip).try_for_each(|_| self.print_line(app, ""))?;
+                    for _ in 0..skip {
+                        // No page starts with skipped lines, unless they come after headings.
+                        if app.settings.heading || !self.is_page_full(app) {
+                            self.print_line(app, "")?;
+                        }
+                    }
                 } else if !self.is_page_full(app) {
-                    app.out.blank_lines(skip as usize);
-                    app.page.count(i64::from(skip));
+                    self.skip_at_end(app, skip)?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Skips lines after the last row. They may go beyond the page, but without headings another one starts for them.
+    fn skip_at_end(&mut self, app: &mut SqlPlus, lines: u32) -> Outcome {
+        for _ in 0..lines {
+            if !app.settings.heading && self.is_page_full(app) {
+                return self.start_page(app);
+            }
+            app.out.blank_lines(1);
+            app.page.count(1);
         }
         Ok(())
     }
@@ -504,34 +544,41 @@ impl Report {
     }
 
     fn bottom_title(&mut self, app: &mut SqlPlus) {
-        if app.settings.page_size == 0 || !app.titles.bottom.on || app.page.number == 0 {
+        if app.settings.page_size == 0 || !app.titles.bottom.on || app.page.number == 0 || app.page.closed {
             return;
         }
+        app.page.closed = true;
         if app.out.has_tables() {
-            self.title_below_table(app, Place::Bottom);
+            self.bottom_title_table(app);
         } else {
             let lines = title_lines(app, Place::Bottom);
             let blank = app.page.left - lines.len() as i64;
             app.out.blank_lines(blank.max(0) as usize);
-            for line in lines {
-                app.out.line(&line);
-            }
+            print_title_lines(app, lines);
         }
         app.page.left = 0;
     }
 
     fn start_page(&mut self, app: &mut SqlPlus) -> Outcome {
+        self.open_page(app)?;
+        self.headings(app, false)?;
+        // Even a page that is too small for its titles and headings has one more line.
+        app.page.left = app.page.left.max(self.reserved(app) + 1);
+        Ok(())
+    }
+
+    /// Ends the page and starts another one, up to the headings.
+    fn open_page(&mut self, app: &mut SqlPlus) -> Outcome {
         self.bottom_title(app);
         app.pause_page()?;
         app.page.number += 1;
         app.page.left = i64::from(app.settings.page_size);
-        app.page.ended = false;
+        (app.page.ended, app.page.closed) = (false, false);
         self.show_all = true;
-        let tables = app.out.has_tables();
         let with_header = app.titles.header.on && app.page.number == 1;
-        // Without titles, a page of an HTML table only repeats the headings.
-        let new_table = tables && (!self.html_table || app.titles.top.on || with_header);
-        if !tables {
+        if app.out.has_tables() {
+            self.open_html_page(app, with_header);
+        } else {
             if app.out.is_html() && self.rows == 1 {
                 app.out.markup("<pre>");
             }
@@ -543,60 +590,72 @@ impl Report {
                 }
                 None => {}
             }
-        }
-        let mut titled = false;
-        for (place, shown) in [(Place::Top, app.titles.top.on), (Place::Header, with_header)] {
-            if !shown {
-                continue;
+            if app.titles.top.on {
+                self.print_title(app, Place::Top);
             }
-            if tables {
-                self.title_above_table(app, place);
-                titled = true;
-            } else {
-                self.print_title(app, place);
-                if place == Place::Header && app.titles.header.page {
-                    return self.start_page(app);
-                }
+            if with_header {
+                self.print_title(app, Place::Header);
             }
         }
-        if new_table {
-            if !titled {
-                app.out.markup("<p>");
-            }
-            app.out.markup(&table_tag(&app.settings));
-            self.html_table = true;
+        if with_header && app.titles.header.page {
+            return self.open_page(app);
         }
-        if app.settings.heading {
-            self.headings(app);
-        }
-        // Even a page that is too small for its titles and headings has one more line.
-        app.page.left = app.page.left.max(self.reserved(app) + 1);
         Ok(())
     }
 
-    fn print_title(&mut self, app: &mut SqlPlus, place: Place) {
-        for line in title_lines(app, place) {
-            app.out.line(&line);
-            app.page.left -= 1;
+    /// A page of an HTML table repeats the headings. Titles stand between tables.
+    fn open_html_page(&mut self, app: &mut SqlPlus, with_header: bool) {
+        let first = app.page.number == 1;
+        if app.titles.top.on {
+            let title = render_title(app, Place::Top);
+            if first && !self.html_table {
+                self.open_table(app);
+            }
+            let after_table = self.html_table;
+            self.end_html_table(app);
+            if matches!(title, PagedTitle::Plain { .. }) {
+                app.page.left -= 1;
+            }
+            if !after_table || matches!(title, PagedTitle::Plain { .. }) {
+                app.out.markup("<p>");
+            }
+            app.out.title_table(&title);
+        } else if first {
+            app.out.markup("<p>");
+        }
+        if !self.html_table {
+            self.open_table(app);
+            self.empty_table = true;
+        }
+        if with_header {
+            self.title_in_table(app, Place::Header);
         }
     }
 
-    /// Writes a title as an HTML table. The original has an empty table for the report before it.
-    fn title_above_table(&mut self, app: &mut SqlPlus, place: Place) {
-        if !self.html_table {
-            app.out.markup(&table_tag(&app.settings));
-            self.html_table = true;
+    fn open_table(&mut self, app: &mut SqlPlus) {
+        app.out.markup(&table_tag(&app.settings));
+        self.html_table = true;
+    }
+
+    /// Interrupts a table for the title of a report. A new table has already begun its first row.
+    fn title_in_table(&mut self, app: &mut SqlPlus, place: Place) {
+        if std::mem::take(&mut self.empty_table) {
+            app.out.markup("<tr>");
         }
         self.end_html_table(app);
         let title = render_title(app, place);
-        if matches!(title, PagedTitle::Plain { .. }) {
-            app.out.markup("<p>");
-        }
         app.out.title_table(&title);
+        self.open_table(app);
     }
 
-    fn title_below_table(&mut self, app: &mut SqlPlus, place: Place) {
-        let title = render_title(app, place);
+    fn print_title(&mut self, app: &mut SqlPlus, place: Place) {
+        let lines = title_lines(app, place);
+        app.page.left -= lines.len() as i64;
+        print_title_lines(app, lines);
+    }
+
+    fn bottom_title_table(&mut self, app: &mut SqlPlus) {
+        let title = render_title(app, Place::Bottom);
         if matches!(title, PagedTitle::Plain { .. }) {
             if std::mem::take(&mut self.html_table) {
                 app.out.markup("</table>");
@@ -609,36 +668,48 @@ impl Report {
         self.html_table = true;
     }
 
-    fn headings(&mut self, app: &mut SqlPlus) {
+    /// Continues on the page of the report before, for `SET EMBEDDED ON`.
+    fn embed(&mut self, app: &mut SqlPlus) -> Outcome {
+        self.show_all = true;
+        if app.out.has_tables() {
+            self.open_table(app);
+        }
+        self.headings(app, true)
+    }
+
+    fn headings(&mut self, app: &mut SqlPlus, may_break: bool) -> Outcome {
+        if !app.settings.heading {
+            return Ok(());
+        }
         if self.html_table {
             let cells: Vec<Vec<String>> = self.layouts.iter().map(|l| l.heading.clone()).collect();
             self.html_row(app, &cells, "th");
-            return;
+            return Ok(());
         }
-        for line in &self.lines {
-            let headings: Vec<Vec<String>> = line.iter().map(|&i| self.layouts[i].heading_lines()).collect();
-            let height = headings.iter().map(Vec::len).max().unwrap_or(0);
-            let mut rows: Vec<Vec<String>> = (0..height)
-                .map(|row| {
-                    // Headings with fewer lines stand at the bottom.
-                    line.iter()
-                        .zip(&headings)
-                        .map(|(&i, h)| {
-                            (row + h.len())
-                                .checked_sub(height)
-                                .map_or_else(|| " ".repeat(self.layouts[i].width), |r| h[r].clone())
-                        })
-                        .collect()
-                })
-                .collect();
-            if let Some(c) = app.settings.underline {
-                rows.push(line.iter().map(|&i| c.to_string().repeat(self.layouts[i].width)).collect());
+        let rows: Vec<String> = self.lines.iter().flat_map(|line| self.heading_rows(line, &app.settings)).collect();
+        for row in rows {
+            // Pages that start here get no headings of their own.
+            if may_break && self.is_page_full(app) {
+                self.open_page(app)?;
             }
-            for row in rows {
-                app.out.line(&row.join(&app.settings.column_separator));
-                app.page.left -= 1;
-            }
+            app.out.line(&row);
+            app.page.left -= 1;
         }
+        Ok(())
+    }
+
+    /// The headings over one line of columns, and the line under them.
+    fn heading_rows(&self, line: &[usize], s: &Settings) -> Vec<String> {
+        let headings: Vec<Vec<String>> = line.iter().map(|&i| self.layouts[i].heading_lines()).collect();
+        let height = headings.iter().map(Vec::len).max().unwrap_or(0);
+        // Headings with fewer lines stand at the bottom.
+        let cell = |row: usize, i: usize, heading: &[String]| match (row + heading.len()).checked_sub(height) {
+            Some(r) => heading[r].clone(),
+            None => " ".repeat(self.layouts[i].width),
+        };
+        let rows = (0..height).map(|row| line.iter().zip(&headings).map(|(&i, h)| cell(row, i, h)).collect());
+        let underline = s.underline.map(|c| line.iter().map(|&i| c.to_string().repeat(self.layouts[i].width)).collect());
+        rows.chain(underline).map(|cells: Vec<String>| cells.join(&s.column_separator)).collect()
     }
 
     // ---- Lines --------------------------------------------------------------------------------------------------
@@ -672,7 +743,8 @@ impl Report {
         out
     }
 
-    fn html_row(&self, app: &mut SqlPlus, cells: &[Vec<String>], tag: &str) {
+    fn html_row(&mut self, app: &mut SqlPlus, cells: &[Vec<String>], tag: &str) {
+        self.empty_table = false;
         app.out.markup("<tr>");
         for &i in self.lines.iter().flatten() {
             let layout = &self.layouts[i];
@@ -835,8 +907,21 @@ fn julian_date(n: &Number) -> String {
 }
 
 /// Lines of a title on the current page.
-fn title_lines(app: &SqlPlus, place: Place) -> Vec<String> {
-    render_title(app, place).text(app.settings.line_size as usize)
+fn title_lines(app: &SqlPlus, place: Place) -> Vec<TitleLine> {
+    render_title(app, place).lines(app.settings.line_size as usize)
+}
+
+/// Prints lines of a title. Those with bold parts are followed by these parts, twice, and an empty line, which do not
+/// count as lines of the page.
+fn print_title_lines(app: &mut SqlPlus, lines: Vec<TitleLine>) {
+    for TitleLine { text, bold } in lines {
+        app.out.line(&text);
+        if let Some(bold) = bold {
+            app.out.line(&bold);
+            app.out.line(&bold);
+            app.out.line("");
+        }
+    }
 }
 
 fn render_title(app: &SqlPlus, place: Place) -> PagedTitle {
@@ -861,7 +946,12 @@ fn render_title(app: &SqlPlus, place: Place) -> PagedTitle {
         }
     };
     let date = (place == Place::Top).then(|| crate::timing::today("%a %b %d"));
-    let values = TitleValues { page: app.page.number, line_size: app.settings.line_size as usize, variable: &variable };
+    let values = TitleValues {
+        page: app.page.number,
+        line_size: app.settings.line_size as usize,
+        as_table: app.out.has_tables(),
+        variable: &variable,
+    };
     title.on_page(&values, date, &app.buffer.text(), app.settings.heading_separator)
 }
 

@@ -1,6 +1,6 @@
 //! `DESCRIBE`: the columns of tables, the arguments of subprograms, and the parts of types.
 use crate::app::SqlPlus;
-use crate::html::table_tag;
+use crate::html::{table_tag, DEFAULT};
 use crate::message::{Failure, Outcome};
 use oraclient::describe::{Argument, ColumnInfo, Detail, Method, MethodKind, Subprogram};
 use oraclient::Connection;
@@ -47,7 +47,7 @@ fn argument_type(a: &Argument) -> String {
         },
         "BFILE" => BFILE.into(),
         "PL/SQL REF CURSOR" => "REF CURSOR".into(),
-        "PL/SQL LONG RAW" => "UNDEFINED".into(),
+        "PL/SQL LONG RAW" | "PL/SQL BINARY INTEGER" => "UNDEFINED".into(),
         "PL/SQL RECORD" => "RECORD".into(),
         "PL/SQL BOOLEAN" => "BOOLEAN".into(),
         _ => a.data_type.clone(),
@@ -92,7 +92,7 @@ impl SqlPlus {
         if let Some((object, link)) = name.split_once('@') {
             return self.describe_query(&format!("{object}@{link}"));
         }
-        let missing = format!("ERROR:\nORA-04043: object {name} does not exist");
+        let missing = missing_object(name);
         let found = match c.describe(name) {
             Ok(found) => found,
             Err(e) if e.code().is_some() => return Err(e.into()),
@@ -193,10 +193,19 @@ impl SqlPlus {
     fn column_table(&mut self, c: &Connection, columns: &[ColumnInfo]) -> Outcome {
         let options = self.settings.describe;
         let mut entries = Vec::new();
-        expand(c, columns, 1, 0, options.depth as usize, &mut entries);
-        if self.out.has_tables() {
-            return self.html_columns(&entries);
+        let expanded = expand(c, columns, 1, 0, options.depth as usize, &mut entries);
+        self.show_entries(&entries);
+        if let Err(name) = expanded {
+            self.out.database_error(None, &missing_object(&name));
         }
+        Ok(())
+    }
+
+    fn show_entries(&mut self, entries: &[Entry]) {
+        if self.out.has_tables() {
+            return self.html_columns(entries);
+        }
+        let options = self.settings.describe;
         let (mut name_width, type_width) = widths(self.settings.line_size as usize);
         let number_width = if options.line_numbers { NUMBER_WIDTH } else { 0 };
         name_width = name_width.saturating_sub(number_width);
@@ -219,10 +228,9 @@ impl SqlPlus {
             }
             self.show_methods(&e.methods);
         }
-        Ok(())
     }
 
-    fn html_columns(&mut self, entries: &[Entry]) -> Outcome {
+    fn html_columns(&mut self, entries: &[Entry]) {
         let rows: Vec<Vec<String>> = entries
             .iter()
             .map(|e| vec![e.name.clone(), if e.nullable { "" } else { "NOT NULL" }.into(), e.data_type.clone()])
@@ -231,7 +239,6 @@ impl SqlPlus {
         for e in entries {
             self.show_methods(&e.methods);
         }
-        Ok(())
     }
 
     /// The first line of a subprogram: its kind, its name and the type of its result.
@@ -265,7 +272,7 @@ impl SqlPlus {
             let rows: Vec<Vec<String>> = arguments
                 .iter()
                 .map(|a| {
-                    let default = if a.has_default { "DEFAULT" } else { "" };
+                    let default = if a.has_default { DEFAULT } else { "" };
                     vec![a.name.clone(), argument_type(a), a.mode.clone(), default.into()]
                 })
                 .collect();
@@ -275,7 +282,7 @@ impl SqlPlus {
         self.out.put_text(" Argument Name                  Type                    In/Out Default?");
         self.out.put_text(" ------------------------------ ----------------------- ------ --------");
         for a in arguments {
-            let default = if a.has_default { "DEFAULT" } else { "" };
+            let default = if a.has_default { DEFAULT } else { "" };
             let line = format!(" {:<30} {:<23} {:<6} {default}", a.name, argument_type(a), a.mode);
             self.out.put_text(line.trim_end());
         }
@@ -312,6 +319,10 @@ impl SqlPlus {
     }
 }
 
+fn missing_object(name: &str) -> String {
+    format!("ERROR:\nORA-04043: object {name} does not exist")
+}
+
 /// Type of a function's result.
 fn result_type(s: &Subprogram) -> Option<String> {
     s.arguments.first().filter(|a| a.name.is_empty()).map(argument_type)
@@ -332,13 +343,24 @@ fn collection_text(text: &str) -> String {
     }
 }
 
-/// Adds columns, and below those of object types and collections of them their attributes.
-fn expand(c: &Connection, columns: &[ColumnInfo], level: usize, parent: usize, depth: usize, entries: &mut Vec<Entry>) {
+/// Adds columns, and below those of object types and collections of them their attributes. Like the original, this ends
+/// at a type that does not exist under the name in the dictionary, which is returned. That happens with `XMLTYPE`,
+/// whose owner is `PUBLIC` there.
+fn expand(
+    c: &Connection,
+    columns: &[ColumnInfo],
+    level: usize,
+    parent: usize,
+    depth: usize,
+    entries: &mut Vec<Entry>,
+) -> Result<(), String> {
     for column in columns {
-        let own_type = column.type_owner.as_ref().filter(|_| column.data_type != "XMLTYPE" && level < depth);
-        let (mut attributes, mut methods) = (Vec::new(), Vec::new());
+        let own_type = column.type_owner.as_ref().filter(|_| !column.data_type.starts_with("REF ") && level < depth);
+        let (mut attributes, mut methods, mut missing) = (Vec::new(), Vec::new(), None);
         if let Some(owner) = own_type {
-            let mut found = named_type(c, &format!("{owner}.{}", column.data_type));
+            let full_name = format!("{owner}.{}", column.data_type);
+            let mut found = if owner == "PUBLIC" { None } else { named_type(c, &full_name) };
+            missing = found.is_none().then_some(full_name);
             if let Some(Detail::Type { collection: Some(text), .. }) = &found {
                 found = text.split_once(" OF ").and_then(|(_, element)| named_type(c, element));
             }
@@ -348,13 +370,17 @@ fn expand(c: &Connection, columns: &[ColumnInfo], level: usize, parent: usize, d
         }
         let (name, nullable, data_type) = (column.name.clone(), column.nullable, type_name(column));
         entries.push(Entry { level, parent, name, nullable, data_type, methods: Vec::new() });
+        if let Some(name) = missing {
+            return Err(name);
+        }
         let own_number = entries.len();
-        expand(c, &attributes, level + 1, own_number, depth, entries);
+        expand(c, &attributes, level + 1, own_number, depth, entries)?;
         // The methods come after everything that belongs to the column.
         if let Some(last) = entries.last_mut() {
             last.methods.append(&mut methods);
         }
     }
+    Ok(())
 }
 
 /// Name of a type as the dictionary has it.

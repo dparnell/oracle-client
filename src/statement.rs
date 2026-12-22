@@ -7,7 +7,7 @@ use crate::rpc::op;
 use crate::sql::{self, Kind, Parsed};
 use crate::types::datetime::Zone;
 use crate::types::rowid::Rowid;
-use crate::types::value::{scalar_wire, FromValue, SqlType, Value};
+use crate::types::value::{localize, scalar_wire, FromValue, SqlType, Value};
 use std::collections::VecDeque;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -261,6 +261,7 @@ impl Executed {
 pub struct Statement {
     h: Arc<Handle>,
     fetch_size: u32,
+    prefetch: u32,
     lob_prefetch: u32,
     batch_errors: bool,
     row_counts: bool,
@@ -278,6 +279,7 @@ impl Statement {
         Statement {
             h: Arc::new(Handle { conn: conn.clone(), sql: text.to_string(), parsed, state: Mutex::new(state) }),
             fetch_size: o.fetch_size,
+            prefetch: 0,
             lob_prefetch: o.lob_prefetch,
             batch_errors: false,
             row_counts: false,
@@ -298,6 +300,12 @@ impl Statement {
     /// Rows transferred per round trip.
     pub fn fetch_size(&mut self, rows: u32) -> &mut Self {
         self.fetch_size = rows.max(1);
+        self
+    }
+    /// Rows that come with the execution of a query, instead of a whole batch. The first execution then also brings
+    /// rows and not only their description, which saves a round trip for small results. Zero is the default.
+    pub fn prefetch(&mut self, rows: u32) -> &mut Self {
+        self.prefetch = rows;
         self
     }
     /// Characters or bytes of each LOB delivered with the row.
@@ -482,9 +490,17 @@ impl Statement {
         if conn.options().autocommit && !query {
             options |= opt::COMMIT;
         }
-        // Columns are unknown until the first execution, so that one only describes.
-        let fetch = query && !parse && !st.columns.is_empty();
-        if fetch {
+        // Columns are unknown until the first execution. Without PREFETCH that one only describes; with it, the rows
+        // come in the types of the description.
+        let described = !parse && !st.columns.is_empty();
+        let count = match (query, described) {
+            (true, true) if self.prefetch > 0 => self.prefetch,
+            (true, true) => self.fetch_size,
+            (true, false) if flags & flag::SCROLLABLE == 0 => self.prefetch,
+            _ => 0,
+        };
+        let fetch = described && count > 0;
+        if count > 0 {
             options |= opt::FETCH;
         }
         if fetch && !st.defined {
@@ -502,7 +518,7 @@ impl Statement {
             sql: &h.sql,
             is_query: query,
             is_plsql: plsql,
-            iterations: if query { if fetch { self.fetch_size } else { 0 } } else { iterations as u32 },
+            iterations: if query { count } else { iterations as u32 },
             flags: if self.row_counts && !query { flags | flag::ROW_COUNTS } else { flags },
             slots: &slots,
             row_data: vec![],
@@ -529,6 +545,13 @@ impl Statement {
             st.sql_id = std::mem::take(&mut reply.sql_id);
         }
         if let Some(cols) = reply.columns.take() {
+            // Rows that came along were read before it was known that the time zone is needed.
+            if !reply.rows.is_empty() && cols.iter().any(|c| c.ty == SqlType::TimestampLtz) {
+                let zone = conn.db_zone()?;
+                for (v, c) in reply.rows.iter_mut().flat_map(|r| r.iter_mut().zip(&cols)).filter(|(_, c)| c.ty == SqlType::TimestampLtz) {
+                    *v = localize(std::mem::take(v), c.oac.dty, Some(zone));
+                }
+            }
             st.columns = cols.into();
             st.defined = false;
         } else if fetch {

@@ -238,7 +238,6 @@ impl SqlPlus {
         let parameters = self.binds.parameters(&[v.name.to_uppercase()], false, None)?;
         let rows = self.connected("PRINT")?.connection.query(&sql, &parameters)?;
         self.show_rows(rows, false)?;
-        self.page.count(1);
         self.out.blank_lines(1);
         Ok(())
     }

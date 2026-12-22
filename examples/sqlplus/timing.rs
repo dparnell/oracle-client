@@ -39,7 +39,8 @@ impl SqlPlus {
         };
         let none = |verb: &str| sp2!(325, "no timing elements to {verb}");
         if w.is(Keyword("start", 0)) {
-            self.timers.0.push(Timer { name: words.rest().trim().to_string(), start: Instant::now() });
+            let name = words.next()?.map_or_else(String::new, |w| w.text);
+            self.timers.0.push(Timer { name, start: Instant::now() });
         } else if w.is(Keyword("show", 0)) {
             let i = self.timers.0.len().checked_sub(1).ok_or_else(|| none("show"))?;
             self.show_timer(i);

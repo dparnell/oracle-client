@@ -366,6 +366,30 @@ fn object_types_and_collections() {
 }
 
 #[test]
+fn prefetched_rows() {
+    let c = connect!();
+    let count = |sql: &str, prefetch: u32, fetch: u32| {
+        let mut st = c.prepare(sql);
+        st.prefetch(prefetch).fetch_size(fetch);
+        // The second execution knows the columns.
+        [(); 2].map(|_| st.query(&()).unwrap().map(|r| r.unwrap().get::<i64>(0).unwrap()).sum::<i64>())
+    };
+    let numbers = "select level from dual connect by level <= 10";
+    for (prefetch, fetch) in [(1, 3), (4, 3), (10, 5), (20, 5)] {
+        assert_eq!(count(numbers, prefetch, fetch), [55, 55], "{prefetch} {fetch}");
+    }
+    assert_eq!(count("select 1 from dual where 1 = 0", 1, 5), [0, 0]);
+    // The first row comes without defines, the others with them.
+    let mut st = c.prepare("select to_clob('c' || level), systimestamp, cast(systimestamp as timestamp with local time zone), rowid from dual connect by level <= 3");
+    let rows: Vec<_> = st.prefetch(1).query(&()).unwrap().map(|r| r.unwrap()).collect();
+    let texts: Vec<String> = rows.iter().map(|r| r.get(0).unwrap()).collect();
+    assert_eq!(texts, ["c1", "c2", "c3"]);
+    for column in 1..4 {
+        assert_eq!(rows[0].values()[column], rows[2].values()[column]);
+    }
+}
+
+#[test]
 fn xml_values() {
     let c = connect!();
     let items = c.query("select column_value from xmltable('for $i in (1, 2) return <a>{$i}</a>')", &()).unwrap();

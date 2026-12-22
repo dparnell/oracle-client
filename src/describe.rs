@@ -75,7 +75,7 @@ pub struct Method {
     pub kind: MethodKind,
     pub is_final: bool,
     pub instantiable: bool,
-    /// Without the argument `SELF`. The dictionary does not tell which arguments have a default.
+    /// Without the argument `SELF`.
     pub subprogram: Subprogram,
 }
 
@@ -195,13 +195,23 @@ impl Connection {
     }
 
     fn columns(&self, owner: &str, table: &str) -> Result<Vec<ColumnInfo>> {
-        self.query(
-            "select column_name, decode(data_type_mod, 'REF', 'REF ') || data_type, data_type_owner, decode(char_used, 'C', char_length, data_length), data_precision, data_scale, nullable, char_used \
-             from all_tab_columns where owner = :1 and table_name = :2 order by column_id",
-            &(owner, table),
-        )?
-        .map(|r| column(&r?))
-        .collect()
+        let from = |view: &str| -> Result<Vec<ColumnInfo>> {
+            self.query(
+                &format!(
+                    "select column_name, decode(data_type_mod, 'REF', 'REF ') || data_type, data_type_owner, decode(char_used, 'C', char_length, data_length), data_precision, data_scale, nullable, char_used \
+                     from {view} where owner = :1 and table_name = :2 order by column_id"
+                ),
+                &(owner, table),
+            )?
+            .map(|r| column(&r?))
+            .collect()
+        };
+        let columns = from("all_tab_columns")?;
+        if columns.is_empty() && self.server_version()[0] >= 10 {
+            // The storage of a nested table.
+            return from("(select * from all_nested_table_cols where hidden_column = 'NO')");
+        }
+        Ok(columns)
     }
 
     fn describe_type(&self, owner: &str, name: &str) -> Result<Detail> {
@@ -294,7 +304,36 @@ impl Connection {
                 m.kind = MethodKind::Member;
             }
         }
+        self.mark_defaults(owner, name, &mut methods)?;
         Ok(methods)
+    }
+
+    /// Finds out which arguments of methods have a default. Only ALL_ARGUMENTS tells, for each type without what it
+    /// inherits and with other numbers, so that methods are matched by the names of their arguments.
+    fn mark_defaults(&self, owner: &str, name: &str, methods: &mut [Method]) -> Result<()> {
+        if self.protocol_version() < 5 {
+            return Ok(());
+        }
+        fn names(s: &Subprogram) -> impl Iterator<Item = &str> {
+            s.arguments.iter().map(|a| a.name.as_str()).filter(|n| !n.is_empty() && *n != "SELF")
+        }
+        let mut open: Vec<&mut Method> = methods.iter_mut().filter(|m| names(&m.subprogram).next().is_some()).collect();
+        let mut current = Some((owner.to_string(), name.to_string()));
+        while let Some((owner, name)) = current.filter(|_| !open.is_empty()) {
+            for s in self.subprograms(&owner, Some(&name), None)? {
+                let same = |m: &&mut Method| m.subprogram.name == s.name && names(&m.subprogram).eq(names(&s));
+                let Some(i) = open.iter().position(same) else { continue };
+                for a in &mut open.remove(i).subprogram.arguments {
+                    a.has_default = s.arguments.iter().any(|b| b.has_default && b.name == a.name);
+                }
+            }
+            let parent = self.query_row(
+                "select supertype_owner, supertype_name from all_types where owner = :1 and type_name = :2 and supertype_name is not null",
+                &(&owner, &name),
+            )?;
+            current = parent.map(|r| Ok::<_, Error>((r.get(0)?, r.get(1)?))).transpose()?;
+        }
+        Ok(())
     }
 
     fn subprograms(&self, owner: &str, package: Option<&str>, name: Option<&str>) -> Result<Vec<Subprogram>> {

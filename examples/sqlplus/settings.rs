@@ -485,7 +485,7 @@ fn string_expected() -> Failure {
 /// Reads a string of at most `most` characters.
 fn string(words: &mut Words, most: usize) -> Outcome<String> {
     let rest = words.rest();
-    let w = words.next()?.ok_or_else(string_expected)?;
+    let w = words.next_text()?.ok_or_else(string_expected)?;
     if w.text.chars().count() > most {
         let plural = if most == 1 { "" } else { "s" };
         return Err(Failure::Usage(format!("{} is too long. maximum size is {most} character{plural}.", excerpt(rest))));
@@ -564,7 +564,7 @@ fn unknown(option: &str) -> Failure {
 impl SqlPlus {
     /// `SET variable value [variable value ...]`
     pub fn set(&mut self, args: &str) -> Outcome {
-        let mut words = Words::new(args);
+        let mut words = Words::lenient(args);
         if words.is_empty() {
             return Err(sp2!(545, "SET command requires an argument.").into());
         }

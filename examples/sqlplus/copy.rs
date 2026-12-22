@@ -81,9 +81,13 @@ impl Request {
 /// Definition of a column like that of the query.
 fn definition(name: &str, c: &Column, long: u32) -> Option<String> {
     let ty = match c.ty {
-        SqlType::Number if c.precision > 0 && c.scale != -127 => format!("NUMBER({},{})", c.precision, c.scale),
-        SqlType::Number if c.precision == 0 && c.scale == 0 => "NUMBER(38)".into(),
-        SqlType::Number => "NUMBER".into(),
+        // Numbers without a precision, and those with a binary one, get the largest.
+        SqlType::Number => {
+            let precision = if c.precision > 0 && c.scale != -127 { c.precision } else { 38 };
+            format!("NUMBER({precision},{})", c.scale.max(0))
+        }
+        SqlType::Raw => format!("RAW({})", c.size.clamp(1, 2000)),
+        SqlType::Rowid => "ROWID".into(),
         SqlType::Varchar | SqlType::NVarchar => format!("VARCHAR2({})", c.size.clamp(1, 4000)),
         SqlType::Char | SqlType::NChar => format!("CHAR({})", c.size.clamp(1, 2000)),
         SqlType::Date => "DATE".into(),

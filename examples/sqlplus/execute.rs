@@ -83,14 +83,18 @@ impl SqlPlus {
         let trace = self.settings.autotrace;
         let session = self.session.as_ref().expect("the caller checked the connection");
         let mut prepared = session.connection.prepare(sql.trim_end_matches('\n'));
-        prepared.fetch_size(self.settings.arraysize);
+        // Like the original: one row with the execution, and then at least two at a time.
+        prepared.prefetch(1).fetch_size(self.settings.arraysize.max(2));
         let names = prepared.bind_names().to_vec();
         let kind = prepared.kind();
         let is_block = kind == Kind::PlSql;
         let out_from = oraclient::sql::parse(sql).returning_from;
         let parameters = self.binds.parameters(&names, is_block, out_from)?;
-        let mut snapshot =
-            if trace.statistics && matches!(kind, Kind::Query | Kind::Dml) { self.start_statistics()? } else { None };
+        let mut snapshot = if trace.statistics && matches!(kind, Kind::Query | Kind::Dml) {
+            self.start_statistics(kind == Kind::Dml)?
+        } else {
+            None
+        };
         if kind == Kind::Query {
             let explain_only = trace.trace_only && trace.explain && !trace.statistics;
             if !explain_only {
@@ -137,26 +141,26 @@ impl SqlPlus {
         let mut rows: Rows = rows.into();
         let columns = rows.columns().to_vec();
         let mut report = Report::new(self, &columns, hidden);
+        let batch_size = self.settings.arraysize.max(1) as usize;
         loop {
-            match rows.next_row() {
-                Ok(Some(row)) => {
-                    let values = row.into_values();
-                    let cursors: Vec<(usize, Value)> = values
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, v)| matches!(v, Value::Cursor(_)))
-                        .map(|(i, v)| (i + 1, v.clone()))
-                        .collect();
-                    report.row(self, values)?;
-                    for (i, cursor) in cursors {
-                        self.show_nested_cursor(i, &cursor)?;
-                        report.interrupt(self);
+            // A batch is shown when it is complete. An error takes its other rows along.
+            let mut batch = Vec::with_capacity(batch_size.min(1000));
+            let mut failure = None;
+            while batch.len() < batch_size {
+                match rows.next_row() {
+                    Ok(Some(row)) => batch.push(row.into_values()),
+                    Ok(None) => break,
+                    Err(error) => {
+                        failure = Some(error);
+                        break;
                     }
                 }
-                Ok(None) => break,
+            }
+            match failure {
+                None => {}
                 // Without a row the statement as a whole has failed.
-                Err(error) if report.rows() == 0 => return Err(error.into()),
-                Err(error) => {
+                Some(error) if report.rows() == 0 => return Err(error.into()),
+                Some(error) => {
                     // The rows that came before the error stay.
                     self.show_error(&error, "");
                     report.finish(self)?;
@@ -165,6 +169,20 @@ impl SqlPlus {
                     return Err(Failure::Reported(error));
                 }
             }
+            let is_last = batch.len() < batch_size;
+            for values in batch {
+                let is_cursor = |(_, v): &(usize, &Value)| matches!(v, Value::Cursor(_));
+                let cursors: Vec<(usize, Value)> =
+                    values.iter().enumerate().filter(is_cursor).map(|(i, v)| (i + 1, v.clone())).collect();
+                report.row(self, values)?;
+                for (i, cursor) in cursors {
+                    report.interrupt(self);
+                    self.show_nested_cursor(i, &cursor)?;
+                }
+            }
+            if is_last {
+                break;
+            }
         }
         report.finish(self)?;
         Ok(report.rows())
@@ -172,11 +190,16 @@ impl SqlPlus {
 
     fn show_nested_cursor(&mut self, column: usize, cursor: &Value) -> Outcome {
         let Value::Cursor(cursor) = cursor else { return Ok(()) };
-        self.out.message(&format!("\nCURSOR STATEMENT : {column}"));
-        let page = std::mem::take(&mut self.page);
-        let result = self.show_rows(cursor.rows(), false);
-        self.page = page;
-        self.row_count(result?);
+        let title = format!("CURSOR STATEMENT : {column}");
+        if self.out.has_tables() {
+            self.out.markup(&title);
+        } else {
+            self.out.message(&format!("\n{title}"));
+        }
+        // The rows after this one continue on the page where the nested report ends.
+        self.page = Default::default();
+        let count = self.show_rows(cursor.rows(), false)?;
+        self.row_count(count);
         Ok(())
     }
 

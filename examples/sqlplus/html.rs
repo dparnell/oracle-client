@@ -9,6 +9,9 @@ use crate::titles::PagedTitle;
 const FIXED_TABLE: &str = "<table width=\"90%\" summary=\"Script output\">";
 const EMPTY: &str = "&nbsp;";
 
+/// Marks arguments with a default. The original does not end the line after this word.
+pub const DEFAULT: &str = "DEFAULT";
+
 /// Tag of the tables whose attributes the user can set.
 pub fn table_tag(s: &Settings) -> String {
     match s.markup.table.as_str() {
@@ -29,7 +32,8 @@ impl Output {
             self.markup("<tr>");
             for cell in row {
                 let text = if cell.is_empty() { EMPTY.into() } else { self.escape(cell) };
-                self.markup(&format!("<td>\n{text}\n</td>"));
+                let end = if cell == DEFAULT { "" } else { "\n" };
+                self.markup(&format!("<td>\n{text}{end}</td>"));
             }
             self.markup("</tr>");
         }
@@ -47,20 +51,22 @@ impl Output {
 
     /// Writes a title as a table with parts on the left, in the center and on the right.
     pub fn title_table(&mut self, title: &PagedTitle) {
-        let part = |out: &Output, text: &str| if text.is_empty() { EMPTY.into() } else { format!("{}\n", out.escape(text)) };
         self.markup(FIXED_TABLE);
         match title {
-            PagedTitle::Lines(lines) => {
-                for line in lines {
-                    let [left, center, right] = &line.parts;
-                    let center = match center.as_str() {
-                        "" => EMPTY.into(),
-                        text => format!("<center>\n{}\n</center>\n", self.escape(text)),
+            PagedTitle::Rows(rows) => {
+                for row in rows {
+                    let Some([left, center, right]) = row else {
+                        self.markup("<tr>\n<td>\n</td>\n</tr>");
+                        continue;
                     };
-                    let (left, right) = (part(self, left), part(self, right));
-                    self.markup(&format!("<tr>\n<td>\n{left}</td>\n<td>\n{center}</td>\n<td>\n{right}</td>\n</tr>"));
+                    let part = |text: &Option<String>| text.as_ref().map(|t| self.escape(t.trim_end()));
+                    let center = part(center).map(|t| format!("<center>\n{t}\n</center>"));
+                    let cells = [part(left), center, part(right)];
+                    let cells = cells.map(|c| format!("<td>\n{}</td>\n", c.map_or(EMPTY.into(), |t| t + "\n")));
+                    self.markup(&format!("<tr>\n{}</tr>", cells.concat()));
                 }
             }
+            PagedTitle::Lines(_) => {}
             PagedTitle::Plain { date, centered, page } => {
                 self.markup("<tr>");
                 if let Some(date) = date {

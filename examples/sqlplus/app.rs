@@ -527,7 +527,16 @@ impl SqlPlus {
     pub fn report(&mut self, failure: Failure) {
         self.log_failure(&failure);
         match failure {
-            Failure::Command(m) => self.out.message(m.to_string().trim_end_matches(' ')),
+            Failure::Command(m) => {
+                let text = m.to_string();
+                let mut text = text.trim_end_matches(' ');
+                // The original writes this one in two parts.
+                if let Some(at) = text.find("missing terminating quote").filter(|_| self.out.is_html()) {
+                    self.out.markup(&format!("{}<br>", self.out.escape(&text[..at])));
+                    text = &text[at..];
+                }
+                self.out.message(text);
+            }
             Failure::Usage(text) => {
                 for line in text.lines() {
                     self.out.message(line);

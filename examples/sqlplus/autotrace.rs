@@ -33,11 +33,11 @@ pub struct Snapshot {
 fn read_statistics(c: &Connection, session: i64) -> oraclient::Result<Vec<i64>> {
     let names: Vec<String> = STATISTICS.iter().map(|n| format!("'{n}'")).collect();
     let sql = format!(
-        "SELECT N.NAME, S.VALUE FROM SYS.V_$SESSTAT S, SYS.V_$STATNAME N WHERE S.SID = :1 AND S.STATISTIC# = N.STATISTIC# AND N.NAME IN ({})",
+        "SELECT N.NAME, S.VALUE FROM SYS.V_$SESSTAT S, SYS.V_$STATNAME N WHERE S.SID = :1 AND S.STATISTIC# = N.STATISTIC# AND N.NAME IN ({}) ORDER BY S.STATISTIC#",
         names.join(",")
     );
     let mut values = vec![0; STATISTICS.len()];
-    for row in c.query(&sql, &(session,))? {
+    for row in c.prepare(&sql).prefetch(1).query(&(session,))? {
         let row = row?;
         let name: String = row.get(0)?;
         if let Some(i) = STATISTICS.iter().position(|n| *n == name) {
@@ -88,10 +88,12 @@ impl SqlPlus {
         Ok(())
     }
 
-    /// Reads the statistics before a statement.
-    pub fn start_statistics(&mut self) -> Outcome<Option<Snapshot>> {
-        let Some((observer, id)) = &self.tracer else { return Ok(None) };
-        Ok(Some(Snapshot { before: read_statistics(observer, *id)?, rows: 0, after: None }))
+    /// Reads the statistics before a statement. Before DML, the original does this in the session itself, so that the
+    /// reading counts too.
+    pub fn start_statistics(&mut self, is_dml: bool) -> Outcome<Option<Snapshot>> {
+        let (Some((observer, id)), Some(session)) = (&self.tracer, &self.session) else { return Ok(None) };
+        let reader = if is_dml { &session.connection } else { observer };
+        Ok(Some(Snapshot { before: read_statistics(reader, *id)?, rows: 0, after: None }))
     }
 
     /// Reads the statistics after a statement, before anything else can change them.
@@ -156,7 +158,7 @@ impl SqlPlus {
         } else {
             self.show_old_plan(&id)?;
         }
-        self.out.blank_lines(if self.out.is_html() { 2 } else { 1 });
+        self.out.blank_lines(1);
         self.run_quietly(&clear)
     }
 
