@@ -1,0 +1,534 @@
+//! Whole conversations against a scripted server on a local socket.
+//!
+//! The script checks the function code of each request and plays back a reply, so these tests cover
+//! packet framing, logon, call encoding, reply decoding and connection state without a database.
+//! Each runs once per integer encoding.
+use std::cell::Cell;
+use std::collections::VecDeque;
+use std::io::Write;
+use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use oraclient::aq::{DequeueOptions, EnqueueOptions, Message};
+use oraclient::auth;
+use oraclient::direct::DirectOptions;
+use oraclient::net::{encode_packet, packet, read_packet};
+use oraclient::pool::{PoolConfig, WhenBusy};
+use oraclient::ttc::caps::server_protocol_reply;
+use oraclient::ttc::codec::{Encoded, Read, Slice, Writer};
+use oraclient::txn::{Prepared, XaOptions, XaStart, Xid};
+use oraclient::{Bind, Config, Connection, Encoding, Error, Number, SqlType, Value};
+
+const SDU: usize = 8192;
+
+enum Step {
+    /// Replies to a call of this function.
+    Call(u8, Vec<u8>),
+    /// Interrupts the reply after its first bytes, then sends the second message.
+    Break(u8, Vec<u8>, Vec<u8>),
+}
+
+type Log = Arc<Mutex<Vec<Vec<u8>>>>;
+
+thread_local! {
+    /// What the mock server of the running test agrees to.
+    static ENCODING: Cell<Encoding> = const { Cell::new(Encoding::Universal) };
+}
+
+fn writer() -> Writer {
+    Writer::with(ENCODING.get())
+}
+
+/// Makes a test of each function for each encoding.
+macro_rules! in_both_encodings {
+    ($($name:ident)*) => {
+        mod universal {
+            $(#[test] fn $name() { super::$name() })*
+        }
+        mod native {
+            $(#[test] fn $name() { super::ENCODING.set(oraclient::Encoding::Native); super::$name() })*
+        }
+    };
+}
+
+fn read_message(s: &mut TcpStream) -> Option<Vec<u8>> {
+    let mut m = vec![];
+    loop {
+        let p = read_packet(s).ok()?;
+        assert_eq!(p.kind, packet::DATA);
+        // End-of-file flag.
+        if p.body[1] & 0x40 != 0 {
+            return None;
+        }
+        m.extend_from_slice(&p.body[2..]);
+        if p.body.len() + 8 < SDU {
+            return Some(m);
+        }
+    }
+}
+
+fn send(s: &mut TcpStream, m: &[u8]) {
+    for part in m.chunks(SDU - 10) {
+        s.write_all(&encode_packet(packet::DATA, 0, &[&[0, 0], part].concat())).unwrap();
+    }
+}
+
+fn is_call(m: &[u8], op: u8) -> bool {
+    m.starts_with(&[3, op]) || m.first() == Some(&17) && m.windows(2).any(|w| w == [3, op])
+}
+
+/// The end-of-call message.
+fn end(code: u32, rows: u64, cursor: u16, transaction: bool, text: &str) -> Vec<u8> {
+    let mut w = writer();
+    w.u8(4).ub4(transaction as u32 * 2).ub2(0).ub4(rows as u32).ub2(code as u16).ub2(0).ub2(0).ub2(cursor).ub2(if code == 942 { 14 } else { 0 });
+    w.raw(&[0; 6]);
+    w.ub4(0).ub2(0).u8(0).ub4(0).ub2(0);
+    w.sb4(0).u8(0).u8(0).ub2(0).ub4(0).ub2(0).ub4(0).ub4(0).ub4(0);
+    if code != 0 {
+        w.clr(text.as_bytes());
+    }
+    w.buf
+}
+
+fn ok() -> Vec<u8> {
+    end(0, 0, 0, false, "")
+}
+
+fn auth_reply(kv: &[(&str, &[u8], u32)]) -> Vec<u8> {
+    let mut w = writer();
+    w.u8(8).ub2(kv.len() as u16);
+    for (k, v, f) in kv {
+        w.key_value(k.as_bytes(), v, *f);
+    }
+    w.raw(&ok());
+    w.buf
+}
+
+/// Extracts a value from the key/value list of an authentication request.
+fn auth_value(m: &[u8], key: &str) -> Vec<u8> {
+    let at = m.windows(key.len()).position(|w| w == key.as_bytes()).unwrap_or_else(|| panic!("no {key}"));
+    Encoded(Slice(&m[at + key.len()..]), ENCODING.get()).dalc().unwrap()
+}
+
+fn serve(mut s: TcpStream, verifier: u32, mut script: VecDeque<Step>, log: Log) {
+    // A stuck conversation fails instead of hanging the suite.
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    assert_eq!(read_packet(&mut s).unwrap().kind, packet::CONNECT);
+    let mut b = vec![];
+    for v in [314u16, 1, SDU as u16, 32767, 1, 0, 24, 0x400] {
+        b.extend_from_slice(&v.to_be_bytes());
+    }
+    s.write_all(&encode_packet(packet::ACCEPT, 0, &b)).unwrap();
+
+    let mut compile = [0; 40];
+    compile[7] = 6;
+    compile[15] = 1;
+    compile[27] = 1;
+    assert_eq!(read_message(&mut s).unwrap()[0], 1);
+    send(&mut s, &server_protocol_reply(&compile, &[2, 0]));
+    assert_eq!(read_message(&mut s).unwrap()[0], 2);
+    match ENCODING.get() {
+        Encoding::Universal => send(&mut s, &[2, 0, 0]),
+        Encoding::Native => {
+            let mut w = writer();
+            w.u8(2);
+            for (t, rep) in (25u16..).zip([0x18, 0x19, 0x0a, 0x16, 0x17, 0x17, 0x19, 0x0c, 0x0c]) {
+                w.u16be(t).u16be(t).u16be(rep).u16be(0);
+            }
+            send(&mut s, &w.u16be(0).buf);
+        }
+    }
+
+    let c = auth::server::challenge(verifier, "SCOTT", "tiger");
+    let m = read_message(&mut s).unwrap();
+    assert!(is_call(&m, 118));
+    let (vgen, sder) = (c.vgen_count.to_string(), c.sder_count.to_string());
+    send(
+        &mut s,
+        &auth_reply(&[
+            ("AUTH_SESSKEY", &c.session_key, 0),
+            ("AUTH_VFR_DATA", &c.verifier_data, verifier),
+            ("AUTH_PBKDF2_CSK_SALT", &c.csk_salt, 0),
+            ("AUTH_PBKDF2_VGEN_COUNT", vgen.as_bytes(), 0),
+            ("AUTH_PBKDF2_SDER_COUNT", sder.as_bytes(), 0),
+        ]),
+    );
+    let Some(m) = read_message(&mut s) else { return };
+    assert!(is_call(&m, 115));
+    let accepted = auth::server::accept(&c, "SCOTT", "tiger", &auth_value(&m, "AUTH_SESSKEY"), &auth_value(&m, "AUTH_PASSWORD"));
+    match accepted {
+        Ok((p, proof)) if p == "tiger" => send(&mut s, &auth_reply(&[("AUTH_SVR_RESPONSE", proof.as_bytes(), 0), ("AUTH_VERSION_NO", b"186647552", 0), ("AUTH_SESSION_ID", b"77", 0), ("AUTH_SERIAL_NUM", b"5", 0)])),
+        _ => return send(&mut s, &end(1017, 0, 0, false, "ORA-01017: invalid username/password; logon denied\n")),
+    }
+
+    while let Some(m) = read_message(&mut s) {
+        // Housekeeping needs no script.
+        if is_call(&m, 9) {
+            log.lock().unwrap().push(m);
+            send(&mut s, &ok());
+            break;
+        }
+        let step = script.pop_front().unwrap_or_else(|| panic!("unexpected request {:02x?}", &m[..m.len().min(40)]));
+        match step {
+            Step::Call(op, reply) => {
+                assert!(is_call(&m, op), "expected function {op}, got {:02x?}", &m[..m.len().min(40)]);
+                log.lock().unwrap().push(m);
+                send(&mut s, &reply);
+            }
+            Step::Break(op, partial, reply) => {
+                assert!(is_call(&m, op));
+                send(&mut s, &partial);
+                s.write_all(&encode_packet(packet::MARKER, 0, &[1, 0, 1])).unwrap();
+                s.write_all(&encode_packet(packet::MARKER, 0, &[1, 0, 2])).unwrap();
+                let p = read_packet(&mut s).unwrap();
+                assert_eq!((p.kind, &p.body[..]), (packet::MARKER, &[1, 0, 2][..]));
+                send(&mut s, &reply);
+            }
+        }
+    }
+    assert!(script.is_empty(), "{} steps were not used", script.len());
+}
+
+struct Mock {
+    config: Config,
+    log: Log,
+    threads: Vec<JoinHandle<()>>,
+}
+
+impl Mock {
+    /// One script per expected connection.
+    fn new(verifier: u32, scripts: Vec<Vec<Step>>) -> Mock {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut config = Config::new("scott", "tiger", &format!("//127.0.0.1:{}/svc", l.local_addr().unwrap().port()));
+        config.call_timeout = Some(Duration::from_secs(10));
+        config.encoding = ENCODING.get();
+        let encoding = config.encoding;
+        let log = Log::default();
+        let count = scripts.len();
+        let scripts = Arc::new(Mutex::new(scripts.into_iter()));
+        let threads = (0..count)
+            .map(|_| {
+                let (l, log, scripts) = (l.try_clone().unwrap(), log.clone(), scripts.clone());
+                std::thread::spawn(move || {
+                    ENCODING.set(encoding);
+                    // The lock gives the first connection the first script.
+                    let (stream, script) = {
+                        let mut scripts = scripts.lock().unwrap();
+                        (l.accept().unwrap().0, scripts.next().unwrap())
+                    };
+                    serve(stream, verifier, script.into(), log)
+                })
+            })
+            .collect();
+        Mock { config, log, threads }
+    }
+    fn connect(script: Vec<Step>) -> (Mock, Connection) {
+        let m = Mock::new(0x1b25, vec![script]);
+        let c = m.config.connect().unwrap();
+        (m, c)
+    }
+    fn request(&self, i: usize) -> Vec<u8> {
+        self.log.lock().unwrap()[i].clone()
+    }
+    /// Fails if a server thread saw anything unexpected.
+    fn finish(self) {
+        self.threads.into_iter().for_each(|t| t.join().unwrap());
+    }
+}
+
+fn oac(w: &mut Writer, dty: u8, size: u32, form: u8) {
+    w.u8(dty).u8(3).u8(0).u8(0).ub4(size).ub4(0).ub4(0).ub4(0).ub2(0).ub2(if form == 0 { 0 } else { 873 }).u8(form).ub4(size);
+}
+
+fn describe(columns: &[(&str, u8, u32, u8)]) -> Vec<u8> {
+    let mut w = writer();
+    w.u8(16).u8(0).ub4(100).ub4(columns.len() as u32).u8(0);
+    for (name, dty, size, form) in columns {
+        oac(&mut w, *dty, *size, *form);
+        w.u8(1).u8(0).dalc(name.as_bytes()).dalc(&[]).dalc(&[]).ub2(0).ub4(0);
+    }
+    w.dalc(&[]).ub4(0).ub4(0).ub4(0).ub4(0).dalc(&[]);
+    w.buf
+}
+
+fn row_header(kind: u8) -> Vec<u8> {
+    writer().u8(kind).u8(0).ub2(0).ub4(0).ub4(0).ub2(0).dalc(&[]).dalc(&[]).buf.clone()
+}
+
+fn row(values: &[&[u8]]) -> Vec<u8> {
+    let mut w = writer();
+    w.u8(7);
+    values.iter().for_each(|v| {
+        w.clr(v);
+    });
+    w.buf
+}
+
+fn num(n: i64) -> Vec<u8> {
+    Number::from(n).as_wire().to_vec()
+}
+
+const EXECUTE: u8 = 94;
+
+fn logon_with_every_verifier() {
+    for v in [2361, 0x1b25, 0xb152, 0x4815] {
+        let m = Mock::new(v, vec![vec![]]);
+        let c = m.config.connect().unwrap_or_else(|e| panic!("verifier {v:#x}: {e}"));
+        assert_eq!(c.server_version(), [11, 2, 0, 4, 0]);
+        assert_eq!(c.session_id(), Some((77, 5)));
+        assert_eq!(c.protocol_version(), 6);
+        drop(c);
+        m.finish();
+    }
+}
+
+fn wrong_password_is_reported() {
+    let mut m = Mock::new(0x1b25, vec![vec![]]);
+    m.config.password = "lion".into();
+    assert_eq!(m.config.connect().unwrap_err().code(), Some(1017));
+    m.finish();
+}
+
+fn query_with_compressed_rows_and_several_fetches() {
+    let cols = [("ENAME", 1, 10, 1), ("SAL", 2, 22, 0)];
+    let first = [describe(&cols), end(0, 0, 5, false, "")].concat();
+    let fetch1 = [
+        row_header(6),
+        row(&[b"KING", &num(5000)]),
+        // Only column 2 is sent; the name repeats.
+        writer().u8(21).ub2(1).u8(0b10).buf.clone(),
+        row(&[&num(-7)]),
+        end(0, 2, 5, false, ""),
+    ]
+    .concat();
+    let fetch2 = [row_header(6), row(&["Žižka".as_bytes(), b""]), end(1403, 3, 5, false, "ORA-01403: no data found")].concat();
+    let (m, c) = Mock::connect(vec![Step::Call(EXECUTE, first), Step::Call(EXECUTE, fetch1), Step::Call(5, fetch2)]);
+    let rows = c.query("select ename, sal from emp where deptno = :1", &[&10]).unwrap();
+    let got: Vec<(String, Option<i64>)> = rows.map(|r| r.map(|r| (r.get("ename").unwrap(), r.get(1).unwrap()))).collect::<Result<_, _>>().unwrap();
+    assert_eq!(got, [("KING".into(), Some(5000)), ("KING".into(), Some(-7)), ("Žižka".into(), None)]);
+    assert!(String::from_utf8_lossy(&m.request(0)).contains("deptno = :1"));
+    drop(c);
+    m.finish();
+}
+
+fn errors_carry_position_and_leave_the_connection_usable() {
+    let (m, c) = Mock::connect(vec![
+        Step::Call(EXECUTE, end(942, 0, 0, false, "ORA-00942: table or view does not exist\n")),
+        Step::Call(147, ok()),
+    ]);
+    match c.query("select * from nowhere", &()) {
+        Err(Error::Db(e)) => assert_eq!((e.code, e.offset), (942, 14)),
+        r => panic!("{:?}", r.map(|_| ())),
+    }
+    c.ping().unwrap();
+    drop(c);
+    m.finish();
+}
+
+fn dml_counts_rows_and_open_work_is_rolled_back_on_drop() {
+    let (m, c) = Mock::connect(vec![Step::Call(EXECUTE, end(0, 3, 2, true, "")), Step::Call(15, ok())]);
+    assert_eq!(c.execute("update emp set sal = sal * 2 where deptno = :1", &[&20]).unwrap().rows, 3);
+    assert!(c.in_transaction());
+    drop(c);
+    m.finish();
+}
+
+fn commit_ends_the_transaction() {
+    let (m, c) = Mock::connect(vec![Step::Call(EXECUTE, end(0, 1, 2, true, "")), Step::Call(14, ok())]);
+    c.execute("delete from emp", &()).unwrap();
+    c.commit().unwrap();
+    assert!(!c.in_transaction());
+    drop(c);
+    m.finish();
+}
+
+fn plsql_out_parameters() {
+    let reply = [row_header(11), vec![32, 16], writer().u8(7).clr(b"hello").ub2(0).buf.clone(), end(0, 1, 3, false, "")].concat();
+    let (m, c) = Mock::connect(vec![Step::Call(EXECUTE, reply)]);
+    let r = c.execute("begin p(:a, :b); end;", &(1, Bind::out_sized(SqlType::Varchar, 100))).unwrap();
+    assert_eq!(r.out::<String>(1).unwrap(), "hello");
+    drop(c);
+    m.finish();
+}
+
+fn a_break_inside_a_reply_recovers() {
+    let partial = [describe(&[("X", 2, 22, 0)]), row_header(6), vec![7, 5]].concat();
+    let (m, c) = Mock::connect(vec![
+        Step::Break(EXECUTE, partial, end(1013, 0, 0, false, "ORA-01013: user requested cancel of current operation\n")),
+        Step::Call(147, ok()),
+    ]);
+    assert_eq!(c.query("select x from t", &()).map(|_| ()).unwrap_err().code(), Some(1013));
+    c.ping().unwrap();
+    drop(c);
+    m.finish();
+}
+
+fn a_lost_server_is_fatal() {
+    let (m, c) = Mock::connect(vec![Step::Call(147, end(3113, 0, 0, false, "ORA-03113: end-of-file on communication channel\n"))]);
+    assert!(c.ping().unwrap_err().is_fatal());
+    assert!(!c.is_alive());
+    assert_eq!(c.ping().unwrap_err().code(), Some(3114));
+    drop(c);
+    m.finish();
+}
+
+fn two_phase_commit() {
+    let context = writer().u8(8).ub4(0).ub2(4).raw(&[1, 2, 3, 4]).buf.clone();
+    let state = |s: u32| [writer().u8(8).ub4(s).buf.clone(), ok()].concat();
+    let (m, c) = Mock::connect(vec![
+        Step::Call(103, [context.clone(), ok()].concat()),
+        Step::Call(103, [context, ok()].concat()),
+        Step::Call(104, state(1)),
+        Step::Call(104, state(5)),
+        Step::Call(104, state(4)),
+    ]);
+    let x = Xid::new(99, *b"global", *b"branch").unwrap();
+    c.xa_start(&x, XaStart::New, XaOptions::default()).unwrap();
+    c.xa_end(&x, false).unwrap();
+    assert_eq!(c.xa_prepare(&x).unwrap(), Prepared::Ready);
+    c.xa_commit(&x, false).unwrap();
+    assert_eq!(c.xa_prepare(&x).unwrap(), Prepared::ReadOnly);
+    // Detaching presents the context the server handed out.
+    let r = m.request(1);
+    assert!(r.windows(4 + 12).any(|w| w == b"\x01\x02\x03\x04globalbranch"));
+    drop(c);
+    m.finish();
+}
+
+fn queues() {
+    let mut w = writer();
+    w.u8(8).ub2(1);
+    w.sb4(2).sb4(0).sb4(-1).dalc(b"cor").sb4(1).dalc(&[]).sb4(0);
+    w.dalc(&[120, 113, 8, 13, 7, 1, 1]).dalc(&[]);
+    w.sb4(0).u8(0).ub4(0).ub4(0).ub4(0).ub4(0);
+    w.ub2(0); // recipients
+    w.dalc(&[]).dalc(&[]).dalc(&[]).ub2(0).ub4(9).ub2(0); // type header, 4 + 5 bytes
+    w.clr(b"\0\0\0\x05hello").raw(&[7; 16]).raw(&ok());
+    let enqueued = [writer().u8(8).raw(&[9; 16]).ub2(0).buf.clone(), ok()].concat();
+    let (m, c) = Mock::connect(vec![
+        Step::Call(121, enqueued),
+        Step::Call(122, w.buf),
+        Step::Call(122, end(25228, 0, 0, false, "ORA-25228: timeout\n")),
+        Step::Call(126, end(25254, 0, 0, false, "ORA-25254: time-out in LISTEN\n")),
+    ]);
+    let q = c.raw_queue("SCOTT.Q");
+    assert_eq!(q.enqueue(&Message::new(&b"hello"[..]), &EnqueueOptions::default()).unwrap(), [9; 16]);
+    let got = q.dequeue(&DequeueOptions::no_wait()).unwrap().unwrap();
+    assert_eq!((got.raw(), got.priority, got.correlation.as_str(), got.attempts), (Some(&b"hello"[..]), 2, "cor", 1));
+    assert_eq!((got.id.as_slice(), got.enqueue_time.unwrap().year), (&[7; 16][..], 2013));
+    assert!(q.dequeue(&DequeueOptions::no_wait()).unwrap().is_none());
+    assert!(c.listen(&[Default::default()], Some(1)).unwrap().is_none());
+    drop((q, c));
+    m.finish();
+}
+
+fn direct_path_load() {
+    let mut w = writer();
+    w.u8(8).ub2(2);
+    for (name, dty, size, form) in [("ID", 2, 22, 0), ("NAME", 1, 5, 1)] {
+        oac(&mut w, dty, size, form);
+        w.u8((name == "NAME") as u8).u8(0).dalc(name.as_bytes()).dalc(&[]).dalc(&[]).ub2(0).ub4(0);
+    }
+    w.ub2(0).ub2(4).ub4(0).ub4(0).ub4(0).ub4(17).raw(&ok());
+    let done = || [writer().u8(8).ub2(0).buf.clone(), ok()].concat();
+    let (m, c) = Mock::connect(vec![Step::Call(128, w.buf), Step::Call(129, done()), Step::Call(130, done()), Step::Call(14, ok())]);
+    let mut l = c.direct_load("T", &["ID", "NAME"], &DirectOptions::default()).unwrap();
+    l.row(&[&1, &"one"]).unwrap();
+    l.row(&[&2, &None::<&str>]).unwrap();
+    assert!(l.row(&[&None::<i32>, &"x"]).is_err(), "ID is NOT NULL");
+    assert!(l.row(&[&3, &"toolong"]).is_err());
+    assert_eq!(l.finish().unwrap(), 2);
+    c.commit().unwrap();
+    let sent = m.request(1);
+    assert!(sent.ends_with(&[0x1c, 0, 11, 2, 2, 0xc1, 2, 3, b'o', b'n', b'e', 0x1c, 0, 8, 2, 2, 0xc1, 3, 0xff]), "{sent:02x?}");
+    drop(c);
+    m.finish();
+}
+
+fn an_abandoned_direct_load_aborts() {
+    let w = writer().u8(8).ub2(0).ub2(0).ub2(4).ub4(0).ub4(0).ub4(0).ub4(17).raw(&ok()).buf.clone();
+    let (m, c) = Mock::connect(vec![Step::Call(128, w), Step::Call(130, [writer().u8(8).ub2(0).buf.clone(), ok()].concat())]);
+    drop(c.direct_load("T", &[], &DirectOptions::default()).unwrap());
+    // Operation 1 on cursor 17.
+    let args = writer().ub4(1).ub4(17).buf.clone();
+    assert!(m.request(1).windows(args.len()).any(|w| w == args));
+    drop(c);
+    m.finish();
+}
+
+fn pool_reuses_limits_and_tags_sessions() {
+    let m = Mock::new(0x1b25, vec![vec![Step::Call(EXECUTE, end(0, 1, 2, true, "")), Step::Call(15, ok())], vec![]]);
+    let mut p = PoolConfig::new(m.config.clone(), 1, 2);
+    p.when_busy = WhenBusy::Fail;
+    let p = p.build().unwrap();
+    assert_eq!((p.status().open, p.status().busy), (1, 0));
+    let mut a = p.get().unwrap();
+    a.execute("delete from t", &()).unwrap();
+    a.set_tag("blue");
+    let b = p.get().unwrap();
+    assert!(p.get().is_err());
+    drop(a); // rolls back
+    drop(b);
+    let blue = p.get_with(&oraclient::pool::Acquire { tag: "blue".into(), ..Default::default() }).unwrap();
+    assert_eq!(blue.tag(), "blue");
+    assert!(!blue.in_transaction());
+    p.close();
+    assert!(p.get().is_err());
+    drop(blue);
+    assert_eq!(p.status().open, 0);
+    m.finish();
+}
+
+fn large_messages_span_packets_both_ways() {
+    let big: String = "αβγ".repeat(20_000);
+    let cols = [("C", 1, 4000, 1)];
+    let wide = "x".repeat(4000);
+    let first = [describe(&cols), end(0, 0, 5, false, "")].concat();
+    let mut rows = row_header(6);
+    for _ in 0..50 {
+        rows.extend(row(&[wide.as_bytes()]));
+    }
+    rows.extend(end(1403, 50, 5, false, "ORA-01403"));
+    let (m, c) = Mock::connect(vec![Step::Call(EXECUTE, end(0, 1, 1, false, "")), Step::Call(EXECUTE, first), Step::Call(EXECUTE, rows)]);
+    c.execute("insert into t values (:1)", &[&big]).unwrap();
+    let got: Vec<Value> = c.query("select c from t", &()).unwrap().map(|r| r.unwrap().get(0).unwrap()).collect();
+    assert_eq!(got, vec![Value::Text(wide); 50]);
+    assert!(m.request(0).len() > big.len());
+    drop(c);
+    m.finish();
+}
+
+fn lob_prefetch_then_server_reads() {
+    let mut locator = vec![0u8; 40];
+    locator[1] = 38;
+    let cell = |size: u64, text: &str| writer().ub4(40).ub8(size).ub4(8132).u8(0).u8(1).clr(text.as_bytes()).clr(&locator).buf.clone();
+    let first = [describe(&[("DOC", 112, 4000, 1)]), end(0, 0, 5, false, "")].concat();
+    let rows = [row_header(6), vec![7], cell(3, "abc"), vec![7], cell(6, "abc"), end(1403, 2, 5, false, "ORA-01403")].concat();
+    let tail = [writer().u8(14).clr(b"abcdef").u8(8).raw(&locator).ub8(6).buf.clone(), ok()].concat();
+    let (m, c) = Mock::connect(vec![Step::Call(EXECUTE, first), Step::Call(EXECUTE, rows), Step::Call(96, tail)]);
+    let got: Vec<String> = c.query("select doc from t", &()).unwrap().map(|r| r.unwrap().get(0).unwrap()).collect();
+    assert_eq!(got, ["abc", "abcdef"]);
+    drop(c);
+    m.finish();
+}
+
+in_both_encodings! {
+    logon_with_every_verifier
+    wrong_password_is_reported
+    query_with_compressed_rows_and_several_fetches
+    errors_carry_position_and_leave_the_connection_usable
+    dml_counts_rows_and_open_work_is_rolled_back_on_drop
+    commit_ends_the_transaction
+    plsql_out_parameters
+    a_break_inside_a_reply_recovers
+    a_lost_server_is_fatal
+    two_phase_commit
+    queues
+    direct_path_load
+    an_abandoned_direct_load_aborts
+    pool_reuses_limits_and_tags_sessions
+    large_messages_span_packets_both_ways
+    lob_prefetch_then_server_reads
+}

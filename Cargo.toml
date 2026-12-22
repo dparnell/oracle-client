@@ -1,0 +1,28 @@
+[package]
+name = "oraclient"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "A from-scratch Oracle Database client speaking TNS/TTC natively, with no OCI dependency"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+aes = "0.8"
+cbc = { version = "0.1", features = ["alloc"] }
+des = "0.8"
+sha1 = "0.10"
+sha2 = "0.10"
+md-5 = "0.10"
+hmac = "0.12"
+getrandom = "0.2"
+num-bigint = "0.4"
+socket2 = "0.5"
+native-tls = { version = "0.2", optional = true }
+
+[features]
+default = []
+# TCPS connections through the TLS library of the operating system.
+tls = ["dep:native-tls"]
+
+[profile.dev]
+opt-level = 1

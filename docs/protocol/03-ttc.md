@@ -1,0 +1,217 @@
+# 3. TTC: calls and replies
+
+The Two-Task Common layer runs inside the DATA stream.
+
+## Primitives
+
+Integers and pointers have two encodings. The client asks for one [when it connects](#choosing-the-representation) and
+the server decides.
+
+| name | universal | native (x86-64) |
+|---|---|---|
+| **ub1** | one byte | one byte |
+| **sb1** | as sb4 | one byte |
+| **ub2**, **sb2** | as ub4, sb4 | 2 bytes, little-endian |
+| **ub4**, **uword** | one length byte, then that many big-endian bytes without leading zeros. 0 is `00`; 300 is `02 01 2C` | 4 bytes, little-endian |
+| **sb4**, **sword** | the same, with bit 7 of the length byte set for negative values. -1 is `81 01` | 4 bytes, two's complement |
+| **ub8**, **sb8** | the same | *universal form* |
+| **ptr** | one byte, 1 if the value follows later in the message, 0 if absent | 8 bytes, `FE FF FF FF FF FF FF FF` or zeros |
+
+There is no alignment. Everything else is built from these and otherwise the same in both encodings:
+
+| name | encoding |
+|---|---|
+| **CLR** | bytes. Up to 64: a length byte, then the data. Longer: `FE`, chunks of at most 64 bytes with a length byte each, `00`. `00` and `FF` alone are null |
+| **DALC** | ub4 length; if not zero, a CLR. The two lengths may differ after character set conversion: the CLR's is right |
+| **keyword** | DALC text, DALC binary, ub2 number |
+| **key/value** | DALC key, DALC value, ub4 flags |
+
+In universal form the width of a field does not show, so a wrong one goes unnoticed. The widths in these documents are those of the
+native form and were checked with it. Values of columns and binds, such as NUMBER or DATE, are not integers in this sense: they
+are CLRs with [their own formats](04-types.md). Two integers inside rows stay universal in the native encoding because they are
+part of a CLR: the number of a REF CURSOR sent as a bind, and LOB sizes, which are ub8.
+
+## Setup
+
+1. **PRO (1)**, client: `01`, the versions it speaks `06 05 04 03 02 01 00`, its name, `00`.
+   Server: `01`, version, `00`, banner and `00`, database character set (two bytes, *little*-endian), flags, a list of
+   character set elements (count little-endian, 5 bytes each), the "FDO" (its length big-endian; the national character
+   set is in there), then two capability arrays, each with a length byte: compile-time and run-time.
+2. **DTY (2)**, client: character set twice (little-endian, 873 = AL32UTF8), flags `03`, its capability arrays, time zone data, and the
+   list of data types: type, type to use, representation (1 = universal, 10 = Oracle format), `0`. Items are two bytes each
+   if the server's compile capability 27 is set, else one. The server answers with its own list. See
+   [below](#choosing-the-representation).
+3. Logon, see [02-security](02-security.md).
+
+Character data is AL32UTF8 in both directions; the server converts. National character data stays in the national
+character set.
+
+### Choosing the representation
+
+An entry of the DTY list may offer several pairs of type and representation, the preferred first. For the native encoding the client
+offers these pairs before the universal one, for example `0019 0019 0018 0019 0001 0000` for UB2. The server's list names the one it
+picked. Representation numbers are those of the machine; for little-endian with 64-bit pointers:
+
+| type | id | native | | type | id | native |
+|---|---|---|---|---|---|---|
+| UB2 | 25 | `18` | | SWORD | 30 | `17` |
+| UB4 | 26 | `19` | | UWORD | 31 | `19` |
+| SB1 | 27 | `0A` | | pointer to bytes | 32 | `0C` |
+| SB2 | 28 | `16` | | pointer to words | 33 | `0C` |
+| SB4 | 29 | `17` | | | | |
+
+The original client offers the native form and an x86-64 server accepts all nine. The new encoding is in force from the first message
+after the server's DTY. Other machines would have other numbers: with one that does not know these, the universal form remains.
+
+| compile capability | meaning |
+|---|---|
+| 7 | **field version**: 6 for 11.2. Many calls have fields that exist only from some version on. Both sides use the lower one |
+| 15, bit 1 | replies end with a status word |
+| 27 | two-byte type codes |
+| 37, bit 2 | newer time zone data |
+
+## Messages
+
+Each one is described with examples in [08-packet-types](08-packet-types.md#ttc-messages).
+
+| code | name | direction | meaning |
+|---|---|---|---|
+| 3 | FUN | → | call: function code, sequence number, arguments |
+| 17 | PFN | → | the same, sent *in front of* the next call, without a reply of its own ("piggyback") |
+| 4 | OER | ← | end of call, with the error |
+| 9 | STA | ← | end of call, status only: ub4 status, ub2 sequence |
+| 8 | RPA | ← | output arguments |
+| 16 | DCB | ← | column descriptions |
+| 6 | RXH | ← | row header |
+| 7 | RXD | ↔ | row data or bind values |
+| 21 | BVC | ← | which columns follow, see [compression](#rows) |
+| 11 | IOV | ← | directions of the binds |
+| 14 | LOBD | ↔ | LOB contents |
+| 12 | SLG | ← | the server asks for a LONG value (not met with 11.2) |
+| 15 | WRN | ← | warning: ub2 code, ub2 length, ub2 flags, CLR text |
+| 19 | FOB | ← | the server wants to continue sending; the client answers with `13` (19) |
+| 23 | SPF | ← | server piggyback: session state changes |
+
+A reply is any sequence of messages, ended by OER or STA. The sequence number runs from 1 to 255 and starts again at 1.
+
+How arguments are encoded for each of the calls is listed in [05-native-call-schema](05-native-call-schema.md):
+scalars and pointers first, then the values of all pointers that are present.
+
+## End of call (OER)
+
+In order:
+
+| field | type | |
+|---|---|---|
+| status | ub4 | bit 2: a transaction is open. If bit 8 is set an sb8 follows |
+| sequence | ub2 | |
+| rows | ub4 | rows processed, or number of the last row fetched |
+| error | ub2 | ORA- number, 0 for success. 1403 = no more rows |
+| array error row, code | ub2, ub2 | |
+| cursor | ub2 | |
+| error position | sb2 | offset in the statement |
+| SQL type, fatal | ub1, sb1 | |
+| flags | sb1 | |
+| cursor options | sb1 | |
+| UPI parameter | ub1 | |
+| warning | ub1 | bit `20`: compiled with errors |
+| rowid | | ub4 object, ub2 file, ub1, ub4 block, ub2 row |
+| OS error | sword | |
+| statement, call number | ub1, ub1 | |
+| padding | ub2 | |
+| iterations | ub4 | |
+| logical rowid | ub2 length; if not 0, a CLR | |
+| batch codes | ub4 n; if n > 0, n × ub2 as a list | |
+| batch rows | ub4 n; if n > 0, n × ub4 as a list | |
+| batch messages | ub4 n; if n > 0: ub1, n × keyword | |
+| message | CLR | only if error ≠ 0 |
+
+A list is, in universal form, a byte (`FE` or a count) and the numbers; after `FE` each has one more length byte in front and a `00` ends the
+list. In native form it is one CLR holding all numbers. Batch errors come newest first.
+
+## Execute (94)
+
+One call parses, binds, executes, describes and fetches in any combination. Options and flags are hexadecimal here:
+
+| option | | option | |
+|---|---|---|---|
+| `1` | parse | `100` | commit on success |
+| `8` | binds follow | `400` | PL/SQL binds, or RETURNING |
+| `10` | defines follow | `8000` | not PL/SQL |
+| `20` | execute | `20000` | describe only |
+| `40` | fetch | `40000` | exactly the rows asked for |
+| | | `80000` | collect batch errors |
+
+Its array `al8i4` has 13 elements; those in use:
+
+| element | meaning |
+|---|---|
+| 0 | 1 when parsing |
+| 1 | rows to fetch, or iterations |
+| 7 | 1 for queries |
+| 9 | flags: 2 scrollable, `80` keep open at the end |
+| 10, 11 | scroll orientation and row |
+
+Usual sequences:
+
+* **Query, first time**: `1|8|20|8000` returns DCB. Then `10|40|8000` with defines returns the rows.
+* **Query, cursor known**: `8|10|20|40|8000`, rows in the first reply. Later batches use FETCH (5), arguments cursor and
+  number of rows.
+* **DML**: `1|8|20|8000`, iterations = rows; one RXD with the values of each row.
+* **PL/SQL**: `1|8|20|400`. The reply has IOV with a direction byte per bind (16 out, 32 in, 48 both) and one RXD with the
+  values that are not IN. The server sends FOB if it needs more input.
+* **DML with RETURNING**: option `400`. For each iteration an RXD with, per returned bind, ub4 count and the values.
+* **REF CURSOR and nested cursors** arrive as a description and a cursor number; they are defined and fetched like queries.
+
+Cursors are closed with piggyback 105, a list of cursor numbers.
+
+**Scrolling**: execute with flags `82` and position (1, 1). Each fetch is an execute with options `40040|8000`, the same
+flags, an orientation (2 next, 8 last, `20` absolute) and a row number. Other movements are computed by the client.
+
+### Descriptors
+
+Binds, defines and columns share one structure: ub1 type, ub1 flags (3; `40` for PL/SQL tables), ub1 precision, sb1 scale,
+ub4 size in bytes, ub4 table elements, ub4 flags, DALC type OID, ub2 type version, ub2 character set, ub1 form (1 database, 2 national),
+ub4 size in characters.
+
+The second *flags* field asks for LOB prefetch with
+`2000000`; the size in characters is then the number of units wanted with each row.
+
+A column (DCB) adds ub1 nullable, ub1, and DALC name, type schema and type name, ub2 position, ub4 flags.
+
+### Rows
+
+RXH: ub1 flags, ub2 columns, ub4 iteration, ub4 rows, ub2, DALC bit vector, DALC.
+
+A column equal to that of the row before is left out. A bit vector, in RXH or BVC, has a bit for every column (lowest
+bit first): 1 = present, 0 = copy the previous row's. The vector applies to the next row only. The row before the first
+one of a batch is the last one of the previous batch.
+
+Columns described with size 0 are always null and take no space. LONG columns are followed by an ub2 indicator and an ub2
+length. PL/SQL and RETURNING values are followed by an sb2 indicator.
+
+For binds, LONG values go after all others of the row.
+
+## Other calls used
+
+| code | | code | |
+|---|---|---|---|
+| 5 | fetch | 122 | dequeue |
+| 9 | log off | 125 | subscribe |
+| 14, 15 | commit, roll back | 126 | listen |
+| 48, 49 | startup, shutdown | 128–130 | direct path |
+| 59 | version | 135 | client info (piggyback) |
+| 96 | LOB operations | 138 | server parameter file |
+| 103, 104 | global transactions | 147 | ping |
+| 105 | close cursors (piggyback) | 152 | current schema (piggyback) |
+| 115, 118 | logon | 154 | application context (piggyback) |
+| 119 | describe | 162, 163 | DRCP session get, release |
+| 121 | enqueue | | |
+
+Client info has its flags at the end: 1 identifier, 8 module, 16 action, 256 client info. An empty text with its pointer
+present clears an attribute.
+
+## Server piggybacks (SPF)
+
+ub1 kind, then: 1, 3 = ub2, ub1; 2 = ub2 length, ub1, bytes; 4 = session state of a DRCP connection (ub2, ub1, properties,
+ub4 flags, ub4 session, ub2 serial; flag 4: it is a new session); 5 = ub2, ub1, ub4 count, ub1, keywords, ub4.

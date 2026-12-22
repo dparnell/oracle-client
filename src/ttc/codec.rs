@@ -1,0 +1,330 @@
+//! TTC primitive encodings.
+//!
+//! Integers and pointers have two representations, see [`Encoding`]. In the universal one an integer is a
+//! length byte (high bit set for negative values) followed by that many big-endian magnitude
+//! bytes, and zero is the single byte `00`. In the native one it has a fixed size.
+//! Byte strings use CLR ("chunked length raw") or DALC (integer length followed by CLR).
+use crate::error::{Error, Result};
+
+/// Longest value written as a single CLR chunk.
+const CLR_SHORT: usize = 64;
+
+/// Representation of integers and pointers, agreed for each connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Encoding {
+    /// Variable-length integers and one-byte pointers. Works with every server.
+    #[default]
+    Universal,
+    /// Little-endian integers of one, two and four bytes and eight-byte pointers, as in the memory of an
+    /// x86-64 machine. 64-bit integers stay universal.
+    Native,
+}
+
+/// A pointer that is not null, in native form.
+const NATIVE_PTR: [u8; 8] = [0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff];
+
+/// Builds an outgoing TTC message.
+#[derive(Default, Debug, Clone)]
+pub struct Writer {
+    pub buf: Vec<u8>,
+    enc: Encoding,
+}
+
+impl Writer {
+    /// Writes universal integers.
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn with(enc: Encoding) -> Self {
+        Writer { buf: vec![], enc }
+    }
+    pub fn encoding(&self) -> Encoding {
+        self.enc
+    }
+    pub fn sb1(&mut self, v: i8) -> &mut Self {
+        if self.enc == Encoding::Native { self.u8(v as u8) } else { self.sint(v as i64) }
+    }
+    pub fn ub2(&mut self, v: u16) -> &mut Self {
+        if self.enc == Encoding::Native { self.u16le(v) } else { self.uint(v as u64) }
+    }
+    pub fn ub4(&mut self, v: u32) -> &mut Self {
+        if self.enc == Encoding::Native { self.raw(&v.to_le_bytes()) } else { self.uint(v as u64) }
+    }
+    /// SB4 and SWORD.
+    pub fn sb4(&mut self, v: i32) -> &mut Self {
+        if self.enc == Encoding::Native { self.raw(&v.to_le_bytes()) } else { self.sint(v as i64) }
+    }
+    /// UB8 and SB8 have no native form.
+    pub fn ub8(&mut self, v: u64) -> &mut Self {
+        self.uint(v)
+    }
+    pub fn u8(&mut self, v: u8) -> &mut Self {
+        self.buf.push(v);
+        self
+    }
+    pub fn raw(&mut self, v: &[u8]) -> &mut Self {
+        self.buf.extend_from_slice(v);
+        self
+    }
+    pub fn u16le(&mut self, v: u16) -> &mut Self {
+        self.raw(&v.to_le_bytes())
+    }
+    pub fn u16be(&mut self, v: u16) -> &mut Self {
+        self.raw(&v.to_be_bytes())
+    }
+    /// Unsigned integer in universal form, whatever the encoding.
+    pub fn uint(&mut self, v: u64) -> &mut Self {
+        let n = (64 - v.leading_zeros() as usize).div_ceil(8);
+        self.buf.push(n as u8);
+        self.buf.extend_from_slice(&v.to_be_bytes()[8 - n..]);
+        self
+    }
+    /// Signed integer in universal form, whatever the encoding.
+    pub fn sint(&mut self, v: i64) -> &mut Self {
+        let at = self.buf.len();
+        self.uint(v.unsigned_abs());
+        if v < 0 {
+            self.buf[at] |= 0x80;
+        }
+        self
+    }
+    /// Pointer: only whether it is null matters.
+    pub fn ptr(&mut self, present: bool) -> &mut Self {
+        match (self.enc, present) {
+            (Encoding::Universal, p) => self.u8(p as u8),
+            (Encoding::Native, true) => self.raw(&NATIVE_PTR),
+            (Encoding::Native, false) => self.raw(&[0; 8]),
+        }
+    }
+    /// CLR: length-prefixed bytes, split into chunks when long.
+    pub fn clr(&mut self, v: &[u8]) -> &mut Self {
+        if v.len() <= CLR_SHORT {
+            self.u8(v.len() as u8).raw(v);
+        } else {
+            self.u8(0xfe);
+            for c in v.chunks(CLR_SHORT) {
+                self.u8(c.len() as u8).raw(c);
+            }
+            self.u8(0);
+        }
+        self
+    }
+    /// DALC: integer length, then CLR when non-empty.
+    pub fn dalc(&mut self, v: &[u8]) -> &mut Self {
+        self.ub4(v.len() as u32);
+        if !v.is_empty() {
+            self.clr(v);
+        }
+        self
+    }
+    /// Key/value/flags triple used by the authentication calls.
+    pub fn key_value(&mut self, k: &[u8], v: &[u8], flags: u32) -> &mut Self {
+        self.dalc(k).dalc(v).ub4(flags)
+    }
+    /// Entry of a keyword list: text value, binary value and number.
+    pub fn keyword(&mut self, text: &[u8], binary: &[u8], key: u16) -> &mut Self {
+        self.dalc(text).dalc(binary).ub2(key)
+    }
+}
+
+/// Decoding primitives over any byte source.
+pub trait Read {
+    /// Reads exactly `out.len()` bytes.
+    fn fill(&mut self, out: &mut [u8]) -> Result<()>;
+
+    fn encoding(&self) -> Encoding {
+        Encoding::Universal
+    }
+
+    fn u8(&mut self) -> Result<u8> {
+        let mut b = [0];
+        self.fill(&mut b)?;
+        Ok(b[0])
+    }
+    fn bytes(&mut self, n: usize) -> Result<Vec<u8>> {
+        // Guard against absurd lengths from a desynchronised stream.
+        if n > 1 << 30 {
+            return Err(Error::proto(format!("implausible length {n}")));
+        }
+        let mut v = vec![0; n];
+        self.fill(&mut v)?;
+        Ok(v)
+    }
+    fn u16le(&mut self) -> Result<u16> {
+        let mut b = [0; 2];
+        self.fill(&mut b)?;
+        Ok(u16::from_le_bytes(b))
+    }
+    fn u16be(&mut self) -> Result<u16> {
+        let mut b = [0; 2];
+        self.fill(&mut b)?;
+        Ok(u16::from_be_bytes(b))
+    }
+    /// Signed integer in universal form, whatever the encoding.
+    fn sint(&mut self) -> Result<i64> {
+        let l = self.u8()?;
+        let n = (l & 0x7f) as usize;
+        if n > 8 {
+            return Err(Error::proto(format!("integer length {n} out of range")));
+        }
+        let mut b = [0; 8];
+        self.fill(&mut b[8 - n..])?;
+        let v = u64::from_be_bytes(b);
+        Ok(if l & 0x80 != 0 { (v as i64).wrapping_neg() } else { v as i64 })
+    }
+    /// UB8 and SB8, which have no native form.
+    fn ub8(&mut self) -> Result<u64> {
+        Ok(self.sint()? as u64)
+    }
+    fn ub4(&mut self) -> Result<u32> {
+        if self.encoding() == Encoding::Universal {
+            return Ok(self.sint()? as u32);
+        }
+        let mut b = [0; 4];
+        self.fill(&mut b)?;
+        Ok(u32::from_le_bytes(b))
+    }
+    /// SB4 and SWORD.
+    fn sb4(&mut self) -> Result<i32> {
+        Ok(self.ub4()? as i32)
+    }
+    fn ub2(&mut self) -> Result<u16> {
+        if self.encoding() == Encoding::Native { self.u16le() } else { Ok(self.sint()? as u16) }
+    }
+    fn sb2(&mut self) -> Result<i16> {
+        Ok(self.ub2()? as i16)
+    }
+    fn sb1(&mut self) -> Result<i8> {
+        if self.encoding() == Encoding::Native { Ok(self.u8()? as i8) } else { Ok(self.sint()? as i8) }
+    }
+    /// CLR value; `None` for the null markers `00` and `ff`.
+    fn clr_opt(&mut self) -> Result<Option<Vec<u8>>> {
+        match self.u8()? {
+            0 | 0xff => Ok(None),
+            0xfe => {
+                let mut out = Vec::new();
+                loop {
+                    let n = self.u8()? as usize;
+                    if n == 0 {
+                        return Ok(Some(out));
+                    }
+                    let at = out.len();
+                    out.resize(at + n, 0);
+                    self.fill(&mut out[at..])?;
+                }
+            }
+            n => self.bytes(n as usize).map(Some),
+        }
+    }
+    fn clr(&mut self) -> Result<Vec<u8>> {
+        Ok(self.clr_opt()?.unwrap_or_default())
+    }
+    fn dalc(&mut self) -> Result<Vec<u8>> {
+        if self.ub4()? == 0 {
+            Ok(Vec::new())
+        } else {
+            self.clr()
+        }
+    }
+    fn key_value(&mut self) -> Result<(Vec<u8>, Vec<u8>, u32)> {
+        Ok((self.dalc()?, self.dalc()?, self.ub4()?))
+    }
+    fn keyword(&mut self) -> Result<(Vec<u8>, Vec<u8>, u16)> {
+        Ok((self.dalc()?, self.dalc()?, self.ub2()?))
+    }
+    /// Zero-terminated text.
+    fn cstr(&mut self, max: usize) -> Result<Vec<u8>> {
+        let mut v = Vec::new();
+        loop {
+            match self.u8()? {
+                0 => return Ok(v),
+                b => v.push(b),
+            }
+            if v.len() > max {
+                return Err(Error::proto("unterminated text"));
+            }
+        }
+    }
+}
+
+/// Reader over a byte slice.
+pub struct Slice<'a>(pub &'a [u8]);
+
+impl Read for Slice<'_> {
+    fn fill(&mut self, out: &mut [u8]) -> Result<()> {
+        if self.0.len() < out.len() {
+            return Err(Error::proto("unexpected end of data"));
+        }
+        let (a, b) = self.0.split_at(out.len());
+        out.copy_from_slice(a);
+        self.0 = b;
+        Ok(())
+    }
+}
+
+/// Reads another source with the given encoding.
+pub struct Encoded<R>(pub R, pub Encoding);
+
+impl<R: Read> Read for Encoded<R> {
+    fn fill(&mut self, out: &mut [u8]) -> Result<()> {
+        self.0.fill(out)
+    }
+    fn encoding(&self) -> Encoding {
+        self.1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn integers() {
+        let enc = |v| Writer::new().sint(v).buf.clone();
+        assert_eq!(enc(0), [0]);
+        assert_eq!(enc(5), [1, 5]);
+        assert_eq!(enc(256), [2, 1, 0]);
+        assert_eq!(enc(-5), [0x81, 5]);
+        for v in [0, 1, -1, 255, 256, 65535, 65536, i32::MAX as i64, i64::MAX, -i64::MAX] {
+            assert_eq!(Slice(&enc(v)).sint().unwrap(), v);
+        }
+        assert_eq!(Slice(&Writer::new().ub8(u64::MAX).buf).ub8().unwrap(), u64::MAX);
+        assert!(Slice(&[9, 0]).sint().is_err());
+    }
+
+    #[test]
+    fn native_integers_have_fixed_sizes() {
+        let mut w = Writer::with(Encoding::Native);
+        w.sb1(-127).ub2(0x1234).ub4(0x0102_0304).sb4(-2).ub8(300).ptr(true).ptr(false).dalc(b"ab").keyword(&[], &[7], 9);
+        #[rustfmt::skip]
+        assert_eq!(w.buf, [
+            0x81, 0x34, 0x12, 4, 3, 2, 1, 0xfe, 0xff, 0xff, 0xff, 2, 1, 0x2c,
+            0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0,
+            2, 0, 0, 0, 2, b'a', b'b', 0, 0, 0, 0, 1, 0, 0, 0, 1, 7, 9, 0,
+        ]);
+        let mut r = Encoded(Slice(&w.buf), Encoding::Native);
+        assert_eq!((r.sb1().unwrap(), r.ub2().unwrap(), r.ub4().unwrap(), r.sb4().unwrap(), r.ub8().unwrap()), (-127, 0x1234, 0x0102_0304, -2, 300));
+        r.bytes(16).unwrap();
+        assert_eq!((r.dalc().unwrap(), r.keyword().unwrap()), (b"ab".to_vec(), (vec![], vec![7], 9)));
+        assert!(r.0.0.is_empty());
+    }
+
+    #[test]
+    fn clr_chunking() {
+        for n in [0usize, 1, 64, 65, 128, 1000] {
+            let v: Vec<u8> = (0..n).map(|i| i as u8).collect();
+            let w = Writer::new().clr(&v).buf.clone();
+            assert_eq!(w[0], if n > 64 { 0xfe } else { n as u8 });
+            assert_eq!(Slice(&w).clr().unwrap(), v);
+            let d = Writer::new().dalc(&v).buf.clone();
+            assert_eq!(Slice(&d).dalc().unwrap(), v);
+        }
+        assert_eq!(Slice(&[0xff]).clr_opt().unwrap(), None);
+    }
+
+    #[test]
+    fn truncated_input_is_an_error() {
+        assert!(Slice(&[4, 1, 2]).clr().is_err());
+        assert!(Slice(&[2, 1]).ub4().is_err());
+    }
+}
