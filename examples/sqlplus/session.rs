@@ -105,7 +105,7 @@ impl SqlPlus {
     pub fn connect(&mut self, args: &str) -> Outcome {
         let was_connected = self.session.is_some();
         let logon = self.complete_logon(args)?;
-        self.close_session();
+        self.end_session();
         match self.open_session(&logon) {
             Ok(()) => {
                 if !self.silent {
@@ -133,6 +133,7 @@ impl SqlPlus {
         }
         if logon.user.is_empty() {
             let answer = self.ask("Enter user-name: ", false)?;
+            self.out.end_command();
             let given = Logon::parse(&answer)?;
             let identifier = given.identifier.clone().or(logon.identifier.take());
             logon = Logon {
@@ -261,17 +262,24 @@ impl SqlPlus {
         Ok(())
     }
 
-    /// Ends the session, committing its changes.
+    /// Ends the session, committing its changes, and says so.
     pub fn close_session(&mut self) {
-        let Some(session) = self.session.take() else { return };
+        let Some(text) = self.end_session().filter(|_| !self.silent) else { return };
+        if self.out.is_html() {
+            self.out.markup(&format!("<pre>\n{}\n</pre>", self.out.escape(&text)));
+        } else {
+            self.out.message(&text);
+        }
+    }
+
+    /// Ends the session quietly. The result tells what happened if there was one.
+    fn end_session(&mut self) -> Option<String> {
+        let session = self.session.take()?;
         let result = session.connection.commit().and_then(|()| session.connection.close());
         let trouble = if result.is_err() { " (with complications)" } else { "" };
-        if !self.silent {
-            let banner = session.banner;
-            self.out.message(&format!("Disconnected from {banner}{trouble}"));
-        }
         self.disabled.clear();
         self.describe_session();
+        Some(format!("Disconnected from {}{trouble}", session.banner))
     }
 
     /// `PASSWORD [user]`

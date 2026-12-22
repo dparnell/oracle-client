@@ -59,18 +59,18 @@ use std::io::{stdin, stdout, BufWriter};
 
 fn main() {
     let mut out = Output::new(Box::new(BufWriter::new(stdout())));
-    let status = match Arguments::parse(std::env::args().skip(1)) {
+    let status = match Arguments::parse(std::env::args().skip(1), &mut out) {
         Ok(a) if a.action == Action::Run => app::SqlPlus::new(Input::new(Box::new(stdin().lock())), out).main(a),
         Ok(a) => {
-            out.message(&if a.action == Action::Usage { cli::usage() } else { cli::banner(false) });
+            match a.action {
+                Action::Usage => cli::print_usage(&mut out),
+                _ => out.markup(&cli::banner(false)),
+            }
             out.flush();
             0
         }
-        Err(mistake) => {
-            if !mistake.is_empty() {
-                out.message(&mistake);
-            }
-            out.message(&cli::usage());
+        Err(cli::Mistake) => {
+            cli::print_usage(&mut out);
             out.flush();
             0
         }

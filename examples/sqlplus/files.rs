@@ -102,7 +102,7 @@ impl SqlPlus {
         if !words.is_empty() {
             return Err(wrong());
         }
-        let name = with_extension(&w.text, "lst");
+        let name = with_extension(&w.text, "LST");
         let markup = &self.settings.markup;
         let document = (markup.html && markup.spool).then(|| self.html_start());
         self.out.start_spool(&name, mode, document.as_deref()).map_err(|error| match error.kind() {
@@ -113,12 +113,15 @@ impl SqlPlus {
         })
     }
 
-    /// The beginning of an HTML document.
+    /// The beginning of an HTML document. Without HTML markup it has only the contents of the head.
     pub fn html_start(&self) -> String {
         let m = &self.settings.markup;
         // Used when `HEAD` is empty.
         const STYLE: &str = include_str!("style.html");
         let head = if m.head.is_empty() { STYLE.trim_end() } else { &m.head };
+        if !m.html {
+            return head.to_string();
+        }
         let body = if m.body.is_empty() { "<body>".to_string() } else { format!("<body {}>", m.body) };
         let version = RELEASE.splitn(4, '.').take(3).collect::<Vec<_>>().join(".");
         format!(
@@ -135,6 +138,7 @@ impl SqlPlus {
             return Err(Failure::with_usage(sp2!(88, "missing SET keyword"), USAGE));
         }
         let name = words.next()?.ok_or_else(|| Failure::with_usage(sp2!(556, "Invalid file name."), USAGE))?.text;
+        let name = with_extension(&name, &self.settings.suffix);
         let mode = match words.next()? {
             Some(w) => lookup(MODES, &w.text).ok_or_else(wrong)?,
             None => FileMode::Create,

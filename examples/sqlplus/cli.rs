@@ -3,7 +3,8 @@ use crate::app::{SqlPlus, RELEASE};
 use crate::exit::{Ending, ExitStatus};
 use crate::input::find_script;
 use crate::lexer::Words;
-use crate::message::{sp2, Failure, Outcome};
+use crate::message::{sp2, Failure, Message, Outcome};
+use crate::output::Output;
 use crate::session::Logon;
 use crate::settings::{compatibility_version, is_supported_version, Markup};
 use std::path::Path;
@@ -11,7 +12,13 @@ use std::path::Path;
 const MARKUP_USAGE: &str = "Usage: [-M[ARKUP] \"HTML [ON|OFF] [HEAD text] [BODY text]\n  \
      [TABLE text] [ENTMAP {ON|OFF}] [SPOOL {ON|OFF}] [PRE[FORMAT] {ON|OFF}]\"";
 
+/// Each line is a message, together with the next line if it ends with a backslash. `~` is an empty message, which is
+/// visible only in HTML.
 const USAGE: &str = include_str!("usage.txt");
+
+/// The command line was wrong. What was wrong has been printed, but not the usage note.
+#[derive(Debug)]
+pub struct Mistake;
 
 /// What the arguments ask for.
 #[derive(Debug, Default)]
@@ -43,12 +50,14 @@ pub enum Connect {
     #[default]
     Ask,
     No,
+    /// `/NOLOG` with something after it that is no script.
+    Wrong,
     As(String),
 }
 
 impl Arguments {
-    /// Parses the arguments. An error text comes before the usage note.
-    pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Arguments, String> {
+    /// Parses the arguments. `out` takes over the markup.
+    pub fn parse(args: impl IntoIterator<Item = String>, out: &mut Output) -> Result<Arguments, Mistake> {
         let mut parsed = Arguments::default();
         let mut args = args.into_iter().peekable();
         let is = |a: &str, short: &str, long: &str| a.eq_ignore_ascii_case(short) || a.eq_ignore_ascii_case(long);
@@ -67,34 +76,35 @@ impl Arguments {
             } else if is(&a, "-prelim", "-prelim") {
                 parsed.preliminary = true;
             } else if is(&a, "-r", "-restrict") {
-                parsed.restriction = value().parse().ok().filter(|n| (1..=3).contains(n)).ok_or("")?;
+                parsed.restriction = value().parse().ok().filter(|n| (1..=3).contains(n)).ok_or(Mistake)?;
             } else if is(&a, "-c", "-compatibility") {
-                let version = compatibility_version(&value()).filter(|v| is_supported_version(*v));
-                parsed.compatibility =
-                    Some(version.ok_or_else(|| sp2!(752, "Usage: -C[OMPATIBILITY] version.release.[update]").to_string())?);
+                let text = args.next().ok_or(Mistake)?;
+                let version = compatibility_version(&text).filter(|v| is_supported_version(*v));
+                if version.is_none() {
+                    out.mistake(&sp2!(752, "Usage: -C[OMPATIBILITY] version.release.[update]"));
+                    return Err(Mistake);
+                }
+                parsed.compatibility = version;
             } else if is(&a, "-m", "-markup") {
-                let text = value();
-                let mut markup = Markup::default();
-                markup.parse(&mut Words::lenient(&text), MARKUP_USAGE).map_err(|failure| match failure {
-                    Failure::Command(m) => m.to_string(),
-                    _ => MARKUP_USAGE.to_string(),
-                })?;
-                parsed.markup = Some(markup);
+                let text = args.next().ok_or(Mistake)?;
+                let markup = parsed.markup.get_or_insert_with(Markup::default);
+                read_markup(markup, &text, out)?;
+                out.adopt_markup(markup);
             } else {
-                return Err(String::new());
+                return Err(Mistake);
             }
         }
         if args.peek().is_some_and(|a| a.eq_ignore_ascii_case("/nolog")) {
             args.next();
             parsed.logon = Connect::No;
             if args.peek().is_some_and(|a| !a.starts_with('@')) {
-                return Err(String::new());
+                parsed.logon = Connect::Wrong;
+                return Ok(parsed);
             }
         } else if let Some(mut logon) = args.next_if(|a| !a.starts_with('@')) {
             while let Some(a) = args.next_if(|a| !a.starts_with('@')) {
                 logon = logon + " " + &a;
             }
-            Logon::parse(&logon).map_err(|_| String::new())?;
             parsed.logon = Connect::As(logon);
         }
         if let Some(name) = args.next() {
@@ -107,6 +117,22 @@ impl Arguments {
     }
 }
 
+/// Reads the options of `-MARKUP`. An empty text only asks for a document.
+fn read_markup(markup: &mut Markup, text: &str, out: &mut Output) -> Result<(), Mistake> {
+    let mut words = Words::lenient(text);
+    if words.is_empty() {
+        return Ok(());
+    }
+    markup.parse(&mut words, MARKUP_USAGE, out).map_err(|failure| {
+        match failure {
+            Failure::Command(m) => out.mistake(&Message { text: m.text.replace("unknown SET", "unknown -MARKUP"), ..m }),
+            Failure::Usage(text) => text.lines().for_each(|line| out.message(line)),
+            _ => {}
+        }
+        Mistake
+    })
+}
+
 /// The first lines of the program.
 pub fn banner(with_date: bool) -> String {
     let date = if with_date { crate::timing::today(" on %a %b %-d %H:%M:%S %Y") } else { String::new() };
@@ -117,13 +143,23 @@ pub fn copyright() -> &'static str {
     "Copyright (c) 1982, 2013, Oracle.  All rights reserved.\n"
 }
 
-pub fn usage() -> String {
-    format!("{}\n{}\n{USAGE}", banner(false), copyright())
+/// Prints the version and how the program is called.
+pub fn print_usage(out: &mut Output) {
+    let mut message = format!("{}\n{}\n", banner(false), copyright());
+    for line in USAGE.lines() {
+        if let Some(line) = line.strip_suffix('\\') {
+            message = message + line + "\n";
+        } else if line == "~" {
+            out.message_end();
+        } else {
+            out.message(&(std::mem::take(&mut message) + line));
+        }
+    }
 }
 
 impl SqlPlus {
     /// Runs the program as the command line says, and returns its exit status.
-    pub fn main(&mut self, arguments: Arguments) -> i32 {
+    pub fn main(&mut self, mut arguments: Arguments) -> i32 {
         self.interrupt.install();
         self.silent = arguments.silent;
         self.restriction = arguments.restriction;
@@ -131,22 +167,41 @@ impl SqlPlus {
         if let Some(v) = arguments.compatibility {
             self.settings.sqlplus_compatibility = v;
         }
-        let document = arguments.markup.as_ref().is_some_and(|m| m.html);
-        if let Some(markup) = arguments.markup {
+        let document = arguments.markup.is_some();
+        if let Some(markup) = arguments.markup.take() {
             self.settings.markup = markup;
             self.out.adopt(&self.settings);
         }
-        let greeting = if self.silent { String::new() } else { format!("{}\n{}", banner(true), copyright()) };
         if document {
             let start = self.html_start();
             self.out.markup(&format!("{start}\n"));
-            if !greeting.is_empty() {
-                self.out.markup(&format!("<pre>\n{greeting}\n</pre>"));
-            }
-        } else if !greeting.is_empty() {
-            self.out.message(&greeting);
         }
-        if !self.log_on(&arguments.logon, arguments.once) {
+        let status = self.greet_and_run(&arguments);
+        if document {
+            self.out.markup("</body>\n</html>");
+        }
+        self.out.flush();
+        status
+    }
+
+    fn greet_and_run(&mut self, arguments: &Arguments) -> i32 {
+        if arguments.logon == Connect::Wrong {
+            print_usage(&mut self.out);
+            return 0;
+        }
+        if !self.silent {
+            let greeting = format!("{}\n{}", banner(true), copyright());
+            if self.out.is_html() {
+                self.out.markup(&format!("<pre>\n{greeting}"));
+            } else {
+                self.out.message(&greeting);
+            }
+        }
+        let connected = self.connect_first(arguments);
+        if !self.silent && self.out.is_html() {
+            self.out.markup("</pre>");
+        }
+        if !connected {
             return 1;
         }
         if let Some((name, rest)) = arguments.script.split_first() {
@@ -156,12 +211,7 @@ impl SqlPlus {
         }
         self.start_profiles();
         self.run();
-        let status = self.finish();
-        if document {
-            self.out.markup("</body>\n</html>");
-            self.out.flush();
-        }
-        status
+        self.finish()
     }
 
     /// Starts the site's and the user's profile, which run before anything else.
@@ -177,10 +227,18 @@ impl SqlPlus {
     }
 
     /// Connects at the start. The result is false if the program is to give up.
+    fn connect_first(&mut self, arguments: &Arguments) -> bool {
+        if matches!(&arguments.logon, Connect::As(logon) if Logon::parse(logon).is_err()) {
+            print_usage(&mut self.out);
+            return false;
+        }
+        self.log_on(&arguments.logon, arguments.once)
+    }
+
     fn log_on(&mut self, logon: &Connect, once: bool) -> bool {
         const ATTEMPTS: u32 = 3;
         let mut given = match logon {
-            Connect::No => return true,
+            Connect::No | Connect::Wrong => return true,
             Connect::Ask => String::new(),
             Connect::As(text) => text.clone(),
         };
@@ -195,7 +253,7 @@ impl SqlPlus {
                 Ok(()) => {
                     if let (false, Some(s)) = (self.silent, &self.session) {
                         let banner = s.banner.clone();
-                        self.out.message(&format!("\nConnected to:\n{banner}\n"));
+                        self.out.put_text(&format!("\nConnected to:\n{banner}\n"));
                     }
                     self.after_connecting();
                     return true;
@@ -211,7 +269,8 @@ impl SqlPlus {
             given.clear();
         }
         if once {
-            self.out.message(&sp2!(751, "Unable to connect to Oracle.  Exiting SQL*Plus").to_string());
+            self.out.markup_with_blanks(&sp2!(751, "Unable to connect to Oracle.  Exiting SQL*Plus").to_string());
+            self.out.message_end();
         }
         self.out.flush();
         false
@@ -237,8 +296,8 @@ impl SqlPlus {
 mod tests {
     use super::*;
 
-    fn parse(line: &str) -> Result<Arguments, String> {
-        Arguments::parse(line.split_whitespace().map(str::to_string))
+    fn parse(line: &str) -> Result<Arguments, Mistake> {
+        Arguments::parse(line.split_whitespace().map(str::to_string), &mut Output::new(Box::new(std::io::sink())))
     }
 
     #[test]
@@ -250,6 +309,25 @@ mod tests {
         assert_eq!(a.script, ["run", "a", "b"]);
         assert_eq!(parse("/nolog").unwrap().logon, Connect::No);
         assert_eq!(parse("-H").unwrap().action, Action::Usage);
-        assert!(parse("-R 4").is_err() && parse("a/b/c").is_err() && parse("-C 99 /nolog").unwrap_err().contains("0752"));
+        assert!(parse("-R 4").is_err() && parse("/nolog a").unwrap().logon == Connect::Wrong && parse("-C 99 /nolog").is_err());
+    }
+    #[test]
+    fn markup_mistakes() {
+        // The message still has the markup that was read before the mistake, the usage note has not.
+        for (options, start) in [
+            ("html off foo", "SP2-0158: unknown SET option \"foo\"\n"),
+            ("html on foo", "SP2-0158: unknown SET option &quot;foo&quot;\n<br>\n"),
+            ("html off table 'x", "string \"'x\" missing terminating quote (').\nSP2-0158: unknown SET option \"'x\"\n"),
+            ("html on entmap foo", "Usage: [-M[ARKUP] \"HTML [ON|OFF] [HEAD text] [BODY text]\n  [TABLE text]"),
+            ("html pre on on", "Usage: [-M[ARKUP]"),
+            ("foo", "SP2-0158: unknown -MARKUP option \"foo\"\n"),
+        ] {
+            let text = SqlPlus::for_tests().captured(|app| {
+                assert!(Arguments::parse(["-m".into(), options.into()], &mut app.out).is_err(), "{options}");
+            });
+            assert!(text.starts_with(start), "{options}: {text}");
+        }
+        assert!(parse("-m").is_err());
+        assert!(Arguments::parse(["-m".into(), String::new()], &mut Output::new(Box::new(std::io::sink()))).is_ok());
     }
 }

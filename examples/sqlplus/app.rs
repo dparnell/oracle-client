@@ -527,16 +527,7 @@ impl SqlPlus {
     pub fn report(&mut self, failure: Failure) {
         self.log_failure(&failure);
         match failure {
-            Failure::Command(m) => {
-                let text = m.to_string();
-                let mut text = text.trim_end_matches(' ');
-                // The original writes this one in two parts.
-                if let Some(at) = text.find("missing terminating quote").filter(|_| self.out.is_html()) {
-                    self.out.markup(&format!("{}<br>", self.out.escape(&text[..at])));
-                    text = &text[at..];
-                }
-                self.out.message(text);
-            }
+            Failure::Command(m) => self.out.mistake(&m),
             Failure::Usage(text) => {
                 for line in text.lines() {
                     self.out.message(line);
@@ -544,11 +535,14 @@ impl SqlPlus {
             }
             Failure::Database { error, sql } => {
                 self.show_error(&error, &sql);
-                self.after_sql_error(&error);
+                self.after_sql_error(error.code().unwrap_or(0));
             }
-            Failure::Reported(error) => self.after_sql_error(&error),
+            Failure::Reported(error) => self.after_sql_error(error.code().unwrap_or(0)),
             Failure::System { message, error } => {
-                self.out.message(&message.to_string());
+                // The system's own message takes the place of the one about a script.
+                if message.code != 310 || self.on_os_error == Reaction::default() {
+                    self.out.message(&message.to_string());
+                }
                 self.after_os_error(&error);
             }
         }

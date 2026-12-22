@@ -92,12 +92,11 @@ impl SqlPlus {
         if let Some((object, link)) = name.split_once('@') {
             return self.describe_query(&format!("{object}@{link}"));
         }
-        let missing = missing_object(name);
         let found = match c.describe(name) {
             Ok(found) => found,
             Err(e) if e.code().is_some() => return Err(e.into()),
             Err(_) => {
-                self.out.database_error(None, &missing);
+                self.report_missing(name);
                 return Ok(());
             }
         };
@@ -105,7 +104,7 @@ impl SqlPlus {
         if name.contains('.') && !name.contains('"') && matches!(found.detail, Detail::Package(_)) {
             let object = name.rsplit('.').next().unwrap_or(name);
             if !object.eq_ignore_ascii_case(&found.name) {
-                self.out.database_error(None, &missing);
+                self.report_missing(name);
                 return Ok(());
             }
         }
@@ -113,6 +112,7 @@ impl SqlPlus {
         if framed {
             self.out.markup("<pre>");
         }
+        let mut known = true;
         match found.detail {
             Detail::Table { columns, .. } => {
                 self.column_table(&c, &columns)?;
@@ -156,10 +156,16 @@ impl SqlPlus {
                 let object = if owner.is_empty() { name } else { format!("{owner}.{name}") };
                 return self.describe_query(&format!("{object}@{link}"));
             }
-            _ => self.out.database_error(None, &missing),
+            _ => {
+                self.out.database_error(None, &missing_object(name));
+                known = false;
+            }
         }
         if framed {
             self.out.markup("</pre>");
+        }
+        if !known {
+            self.after_sql_error(4043);
         }
         Ok(())
     }
@@ -187,6 +193,18 @@ impl SqlPlus {
         self.column_table(&c, &columns)?;
         self.out.blank_lines(1);
         Ok(())
+    }
+
+    fn report_missing(&mut self, name: &str) {
+        let framed = self.out.is_html() && !self.out.has_tables();
+        if framed {
+            self.out.markup("<pre>");
+        }
+        self.out.database_error(None, &missing_object(name));
+        if framed {
+            self.out.markup("</pre>");
+        }
+        self.after_sql_error(4043);
     }
 
     /// The three columns name, nullable and type, with the attributes of object types down to `SET DESCRIBE DEPTH`.

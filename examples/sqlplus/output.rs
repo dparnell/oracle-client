@@ -1,5 +1,6 @@
 //! Everything that is written to the terminal and to the spool file.
-use crate::settings::Settings;
+use crate::message::Message;
+use crate::settings::{Markup, Settings};
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
@@ -60,6 +61,25 @@ impl Output {
         Output { terminal, spool: None, format: Format { tab: true, ..Format::default() }, visible: true, capture: None }
     }
 
+    /// Takes over the markup alone, as the command line does.
+    pub fn adopt_markup(&mut self, m: &Markup) {
+        self.format.html = m.html;
+        self.format.preformat = m.preformat;
+        self.format.entity_map = m.entity_map;
+    }
+
+    /// Writes the message about a wrong command.
+    pub fn mistake(&mut self, message: &Message) {
+        let text = message.to_string();
+        let mut text = text.trim_end_matches(' ');
+        // The original writes this one in two parts.
+        if let Some(at) = text.find("missing terminating quote").filter(|_| self.format.html) {
+            self.markup(&format!("{}<br>", self.escape(&text[..at])));
+            text = &text[at..];
+        }
+        self.message(text);
+    }
+
     /// Takes over the settings that concern output.
     pub fn adopt(&mut self, s: &Settings) {
         self.format = Format {
@@ -92,6 +112,11 @@ impl Output {
         for line in text.split('\n') {
             self.put(line, true);
         }
+        self.message_end();
+    }
+
+    /// Ends a message. Only HTML shows it.
+    pub fn message_end(&mut self) {
         if self.format.html {
             self.put("<br>", true);
         }
@@ -155,9 +180,7 @@ impl Output {
 
     /// Ends the line of a command or a substitution value in HTML.
     pub fn end_command(&mut self) {
-        if self.format.html {
-            self.put("<br>", true);
-        }
+        self.message_end();
     }
 
     /// Escapes the characters that are special in HTML, if the output is HTML.

@@ -3,6 +3,7 @@ use super::{in_range, number, on_off, string, string_expected, switch, unknown, 
 use crate::app::SqlPlus;
 use crate::lexer::{lookup, Keyword, Words};
 use crate::message::{sp2, Failure, Outcome};
+use crate::output::Output;
 use std::fmt;
 
 /// Fails with "missing set option" and the syntax, if there is one.
@@ -708,7 +709,9 @@ impl Default for Markup {
 
 impl Markup {
     /// Reads the options of `SET MARKUP` and of the command line's `-MARKUP`.
-    pub fn parse(&mut self, words: &mut Words, usage: &str) -> Outcome {
+    ///
+    /// Mistakes among the options are printed at once; the failure returned then has no text.
+    pub fn parse(&mut self, words: &mut Words, usage: &str, out: &mut Output) -> Outcome {
         if words.is_empty() {
             return Err(missing("markup", usage));
         }
@@ -719,31 +722,49 @@ impl Markup {
         if words.is_empty() {
             return Err(missing("html", usage));
         }
-        let result = self.parse_html(words, usage);
-        if result.is_err() {
-            // The original forgets all the options after a mistake.
-            *self = Markup {
-                html: false,
-                head: String::new(),
-                body: String::new(),
-                table: String::new(),
-                spool: false,
-                entity_map: false,
-                preformat: false,
-            };
-        }
+        let Err(failure) = self.parse_html(words, usage) else { return Ok(()) };
+        // Messages, but not the usage note, still look as the options before the mistake say.
+        out.adopt_markup(self);
+        *self = Markup::cleared();
+        let result = match failure {
+            Failure::Command(message) => {
+                out.mistake(&message);
+                // A string without its closing quote is then taken for an option.
+                if words.clone().next_text().is_err() {
+                    let word = words.next()?.map(|w| w.text).unwrap_or_default();
+                    out.mistake(&sp2!(158, "unknown SET option \"{word}\""));
+                }
+                Err(Failure::Usage(String::new()))
+            }
+            usage => Err(usage),
+        };
+        out.adopt_markup(self);
         result
+    }
+
+    /// What is left after a mistake.
+    fn cleared() -> Markup {
+        Markup {
+            html: false,
+            head: String::new(),
+            body: String::new(),
+            table: String::new(),
+            spool: false,
+            entity_map: false,
+            preformat: false,
+        }
     }
 
     fn parse_html(&mut self, words: &mut Words, usage: &str) -> Outcome {
         let text = |words: &mut Words| if words.is_empty() { Err(Failure::Usage(usage.into())) } else { string(words, 2000) };
         let switch = |words: &mut Words| switch("", words).map_err(|_| Failure::Usage(usage.into()));
+        if words.accept(ON) {
+            self.html = true;
+        } else if words.accept(OFF) {
+            self.html = false;
+        }
         while !words.is_empty() {
-            if words.accept(ON) {
-                self.html = true;
-            } else if words.accept(OFF) {
-                self.html = false;
-            } else if words.accept(Keyword("head", 4)) {
+            if words.accept(Keyword("head", 4)) {
                 self.head = text(words)?;
             } else if words.accept(Keyword("body", 4)) {
                 self.body = text(words)?;
@@ -755,6 +776,9 @@ impl Markup {
                 self.spool = switch(words)?;
             } else if words.accept(Keyword("preformat", 3)) {
                 self.preformat = switch(words)?;
+            } else if [ON, OFF, Keyword("html", 0)].into_iter().any(|k| words.accept(k)) {
+                // These have their place at the beginning.
+                return Err(Failure::Usage(usage.into()));
             } else {
                 return Err(unknown(&words.next()?.map(|w| w.text).unwrap_or_default()));
             }
@@ -778,8 +802,7 @@ impl Markup {
 
 pub(super) fn set_markup(app: &mut SqlPlus, words: &mut Words) -> Outcome {
     const USAGE: &str = "Usage: SET MARKUP HTML [ON|OFF] [HEAD text] [BODY text]\n [TABLE text] [ENTMAP {ON|OFF}] [SPOOL {ON|OFF}] [PRE[FORMAT] {ON|OFF}]";
-    let result = app.settings.markup.parse(words, USAGE);
-    retry_as_option(app, words, result)
+    app.settings.markup.parse(words, USAGE, &mut app.out)
 }
 
 /// Some options report a string without its closing quote and leave it to be taken for the next option.

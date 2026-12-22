@@ -1,8 +1,7 @@
 //! `EXIT` and `WHENEVER`: how the program ends, and what errors lead to.
 use crate::app::SqlPlus;
 use crate::lexer::{lookup, Keyword, Words};
-use crate::message::{sp2, Failure, Outcome};
-use oraclient::Error;
+use crate::message::{not_connected, sp2, Failure, Outcome};
 
 /// Whether open changes are kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +33,16 @@ enum Status {
 pub enum Reaction {
     Continue(Option<Ending>),
     Exit { status: ExitSpec },
+}
+
+impl Reaction {
+    /// The reaction to an error that has happened. `CONTINUE COMMIT` and `CONTINUE ROLLBACK` serve only once.
+    fn take(&mut self) -> Reaction {
+        match self {
+            Reaction::Continue(_) => std::mem::take(self),
+            Reaction::Exit { .. } => self.clone(),
+        }
+    }
 }
 
 impl Default for Reaction {
@@ -153,32 +162,36 @@ impl SqlPlus {
         self.execute_sql("rollback")
     }
 
-    pub fn after_sql_error(&mut self, error: &Error) {
-        self.sqlcode = error.code().unwrap_or(0);
-        self.react(self.on_sql_error.clone(), 0);
+    pub fn after_sql_error(&mut self, code: u32) {
+        self.sqlcode = code;
+        let reaction = self.on_sql_error.take();
+        self.react(reaction, 0);
     }
 
     pub fn after_os_error(&mut self, error: &std::io::Error) {
-        if matches!(self.on_os_error, Reaction::Exit { .. }) {
+        let reaction = self.on_os_error.take();
+        // The original keeps the system's message to itself during a session.
+        if reaction != Reaction::default() && self.session.is_none() {
             let text = error.to_string();
             let text = if error.kind() == std::io::ErrorKind::NotFound {
                 "No such file or directory"
             } else {
                 text.split(" (os error").next().unwrap_or_default()
             };
-            self.out.message(&format!("O/S Message: {text}"));
+            self.out.flush();
+            eprintln!("O/S Message: {text}");
         }
-        self.react(self.on_os_error.clone(), error.raw_os_error().unwrap_or(0));
+        self.react(reaction, error.raw_os_error().unwrap_or(0));
     }
 
     fn react(&mut self, reaction: Reaction, os_code: i32) {
         match reaction {
-            Reaction::Continue(ending) => {
-                let Some(session) = &self.session else { return };
+            Reaction::Continue(None) => {}
+            Reaction::Continue(Some(ending)) => {
+                let Some(session) = &self.session else { return self.out.mistake(&not_connected()) };
                 let (result, text) = match ending {
-                    Some(Ending::Commit) => (session.connection.commit(), "Commit complete."),
-                    Some(Ending::Rollback) => (session.connection.rollback(), "Rollback complete."),
-                    None => return,
+                    Ending::Commit => (session.connection.commit(), "Commit complete."),
+                    Ending::Rollback => (session.connection.rollback(), "Rollback complete."),
                 };
                 match result {
                     Err(e) => self.show_error(&e, ""),
