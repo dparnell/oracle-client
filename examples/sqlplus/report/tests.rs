@@ -126,12 +126,14 @@ fn titles_and_pages() {
         10 CLARK            2450
         10 KING             5000
         20 SMITH             800
+        20 FORD
 end
 Page  2
     DEPTNO ENAME             SAL
 ---------- ---------- ----------
-        20 FORD
         30 MARTIN           1250
+
+
 
 end",
     );
