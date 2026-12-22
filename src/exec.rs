@@ -160,6 +160,26 @@ pub struct Column {
     pub(crate) oac: Oac,
 }
 
+impl Column {
+    /// A nullable column that does not come from a server, for testing code that handles results.
+    pub fn new(name: impl Into<String>, ty: SqlType, size: u32) -> Column {
+        Column {
+            name: name.into(),
+            nullable: true,
+            ty,
+            size,
+            char_size: size,
+            precision: 0,
+            scale: -127,
+            type_schema: String::new(),
+            type_name: String::new(),
+            is_json: false,
+            collation: 0,
+            oac: Oac::default(),
+        }
+    }
+}
+
 fn text(b: Vec<u8>) -> String {
     String::from_utf8(b).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }

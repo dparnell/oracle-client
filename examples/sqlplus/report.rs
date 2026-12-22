@@ -129,6 +129,14 @@ impl Layout {
             .collect()
     }
 
+    /// Lines of a value. The text for nulls stands on the left even in a column of numbers.
+    fn value_cell(&self, f: &Field) -> Vec<String> {
+        match f.value {
+            Value::Null if self.numeric => vec![format!("{:<1$}", f.text, self.width)],
+            _ => self.cell(&f.text),
+        }
+    }
+
     /// Distributes a text over lines.
     fn cell(&self, text: &str) -> Vec<String> {
         let lines = match self.wrap {
@@ -268,7 +276,7 @@ impl Report {
             .iter()
             .zip(&fields)
             .enumerate()
-            .map(|(i, (layout, f))| if repeated(i) { layout.cell("") } else { layout.cell(&f.text) })
+            .map(|(i, (layout, f))| if repeated(i) { layout.cell("") } else { layout.value_cell(f) })
             .collect();
         self.show_all = false;
         self.previous = fields;
@@ -720,3 +728,6 @@ fn render_title(app: &SqlPlus, place: crate::titles::Place) -> Vec<String> {
     let values = TitleValues { page: app.page.number, line_size: app.settings.line_size as usize, variable: &variable };
     title.render(&values, date.as_deref(), &app.buffer.text(), app.settings.heading_separator)
 }
+
+#[cfg(test)]
+mod tests;
