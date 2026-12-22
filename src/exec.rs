@@ -6,7 +6,7 @@ use crate::lob::Lob;
 use crate::rpc::{msg, op, Core, End};
 use crate::statement::Cursor;
 use crate::ttc::caps::{AL16UTF16, AL32UTF8};
-use crate::ttc::codec::{Encoding, Read, Writer};
+use crate::ttc::codec::{Read, Wire, Writer};
 use crate::types::object::ObjectType;
 use crate::types::rowid::Rowid;
 use crate::types::value::{localize, scalar_value, scalar_wire, Charsets, SqlType, Value};
@@ -32,10 +32,19 @@ pub mod opt {
 pub mod flag {
     pub const SCROLLABLE: u32 = 0x2;
     pub const NO_CANCEL_ON_EOF: u32 = 0x80;
+    /// Returns the number of rows for each iteration.
+    pub const ROW_COUNTS: u32 = 0x4000;
+    /// PL/SQL may return result sets without a bind variable.
+    pub const IMPLICIT_RESULTS: u32 = 0x8000;
 }
 
-const FL2_LOB_PREFETCH: u32 = 0x0200_0000;
-const FL2_TIMESTAMP: u32 = 0x0800_0000;
+const FL2_LOB_PREFETCH: u64 = 0x0200_0000;
+/// Largest value of the JSON type, all of which is sent with the row.
+pub(crate) const JSON_SIZE: u32 = 32 << 20;
+/// First field version with the JSON type (20c).
+pub(crate) const VERSION_JSON: u8 = 14;
+const FL2_TIMESTAMP: u64 = 0x0800_0000;
+const COLUMN_IS_JSON: u32 = 0x100;
 const ARRAY_BIND: u8 = 0x40;
 const DIR_IN: u8 = 32;
 
@@ -48,13 +57,16 @@ pub struct Oac {
     pub scale: i32,
     pub size: u32,
     pub max_elements: u32,
-    pub flags2: u32,
+    /// 64 bits wide since 12.2, which matters to the native encoding.
+    pub flags2: u64,
     pub oid: Vec<u8>,
     pub version: u16,
     pub charset: u16,
     pub form: u8,
     /// Size in characters for text; the prefetch size for LOB defines.
     pub chars: u32,
+    /// Collation number, since 12.2.
+    pub collation: u32,
 }
 
 impl Oac {
@@ -68,21 +80,26 @@ impl Oac {
             scale,
             size: r.ub4()?,
             max_elements: r.ub4()?,
-            flags2: r.ub4()?,
+            flags2: if ver >= 8 { r.ub8()? } else { r.ub4()? as u64 },
             oid: r.dalc()?,
             version: r.ub2()?,
             charset: r.ub2()?,
             form: r.u8()?,
             chars: if ver >= 2 { r.ub4()? } else { 0 },
+            collation: if ver >= 8 { r.ub4()? } else { 0 },
         })
     }
     pub fn write(&self, w: &mut Writer, ver: u8) {
         w.u8(self.dty).u8(self.flags).u8(self.precision);
         w.sb1(self.scale as i8);
-        w.ub4(self.size).ub4(self.max_elements).ub4(self.flags2);
+        w.ub4(self.size).ub4(self.max_elements);
+        if ver >= 8 { w.ub8(self.flags2) } else { w.ub4(self.flags2 as u32) };
         w.dalc(&self.oid).ub2(self.version).ub2(self.charset).u8(self.form);
         if ver >= 2 {
             w.ub4(self.chars);
+        }
+        if ver >= 8 {
+            w.ub4(self.collation);
         }
     }
     /// Descriptor for sending or receiving values of `ty`.
@@ -103,6 +120,10 @@ impl Oac {
             SqlType::IntervalYM | SqlType::IntervalDS => {
                 o.precision = 9;
                 o.scale = if dty == 183 { 9 } else { 0 };
+            }
+            SqlType::Json => {
+                o.flags2 = FL2_LOB_PREFETCH;
+                o.chars = JSON_SIZE;
             }
             SqlType::Object(t) | SqlType::Ref(t) => {
                 o.oid = t.oid.clone();
@@ -130,6 +151,10 @@ pub struct Column {
     pub scale: i32,
     pub type_schema: String,
     pub type_name: String,
+    /// The column has an `IS JSON` constraint.
+    pub is_json: bool,
+    /// Number of the collation, 0 for the default (since 12.2).
+    pub collation: u32,
     pub(crate) oac: Oac,
 }
 
@@ -147,11 +172,9 @@ fn read_column(r: &mut impl Read, ver: u8) -> Result<Column> {
     if ver >= 3 {
         r.ub2()?;
     }
-    if ver >= 6 {
-        r.ub4()?;
-    }
+    let flags = if ver >= 6 { r.ub4()? } else { 0 };
     let ty = SqlType::from_code(oac.dty, oac.form);
-    Ok(Column { name, nullable, ty, size: oac.size, char_size: oac.chars, precision: oac.precision as i32, scale: oac.scale, type_schema, type_name, oac })
+    Ok(Column { name, nullable, ty, size: oac.size, char_size: oac.chars, precision: oac.precision as i32, scale: oac.scale, type_schema, type_name, is_json: flags & COLUMN_IS_JSON != 0, collation: oac.collation, oac })
 }
 
 fn read_columns(r: &mut impl Read, ver: u8, count: usize) -> Result<Vec<Column>> {
@@ -285,10 +308,32 @@ fn read_value(conn: &Connection, c: &mut Core, o: &Oac, ctx: Context) -> Result<
                 Value::Lob(Lob::new(conn, o.dty, o.form, locator, size, chunk, data)?)
             }
         }
+        119 => {
+            if r.ub4()? == 0 {
+                Value::Null
+            } else {
+                let size = r.ub8()?;
+                r.ub4()?;
+                let image = r.clr()?;
+                r.clr()?; // locator
+                if (image.len() as u64) < size {
+                    return Err(Error::proto("JSON value arrived incomplete"));
+                }
+                Value::Json(crate::types::Json::from_oson(&image)?)
+            }
+        }
+        252 => match r.u8()? {
+            0xfd => {
+                r.u8()?;
+                Value::Null
+            }
+            0 | 0xff => Value::Null,
+            n => scalar_value(r.bytes(n as usize)?, 252, 0)?,
+        },
         _ => r.clr_opt()?.map_or(Ok(Value::Null), |b| scalar_value(b, o.dty, if o.form == 2 { ncs } else { AL32UTF8 }).map(|v| localize(v, o.dty, conn.charsets().2)))?,
     };
-    if ctx == Context::Out {
-        c.net.sb2()?;
+    if ctx == Context::Out && c.net.sb2()? == -1 && o.dty == 252 {
+        return Ok(Value::Null);
     }
     Ok(v)
 }
@@ -369,6 +414,13 @@ fn write_value(w: &mut Writer, v: &Value, ty: &SqlType, cs: Charsets) -> Result<
         (SqlType::Clob | SqlType::NClob | SqlType::Blob | SqlType::Bfile, Value::Lob(l)) => {
             w.dalc(&l.locator());
         }
+        (SqlType::Json, Value::Null) => {
+            w.ub4(0);
+        }
+        (SqlType::Json, v) => {
+            let image = v.get::<crate::types::Json>()?.to_oson()?;
+            w.dalc(&value_locator(image.len())).clr(&image);
+        }
         (SqlType::Ref(_) | SqlType::Other(111), v) => {
             if let Value::Ref(b) = v {
                 w.clr(b);
@@ -386,6 +438,10 @@ fn write_value(w: &mut Writer, v: &Value, ty: &SqlType, cs: Charsets) -> Result<
             w.u8(14);
             r.write(w);
         }
+        // An empty value is no NULL here, it needs the escape form.
+        (SqlType::Boolean, Value::Null) => {
+            w.u8(0xfd).u8(1);
+        }
         (_, Value::Null) => {
             w.u8(0);
         }
@@ -397,9 +453,17 @@ fn write_value(w: &mut Writer, v: &Value, ty: &SqlType, cs: Charsets) -> Result<
     Ok(())
 }
 
+/// Locator that announces a value which follows it.
+fn value_locator(len: usize) -> [u8; 40] {
+    let mut l = [0; 40];
+    l[..10].copy_from_slice(&[0, 38, 0, 4, 0x61, 8, 0, 0, 0, 1]);
+    l[10..18].copy_from_slice(&(len as u64).to_be_bytes());
+    l
+}
+
 /// Encodes the row data for every iteration of an execute.
-pub fn encode_rows(slots: &[Slot], iterations: usize, cs: Charsets, enc: Encoding) -> Result<Vec<u8>> {
-    let mut w = Writer::with(enc);
+pub fn encode_rows(slots: &[Slot], iterations: usize, cs: Charsets, wire: Wire) -> Result<Vec<u8>> {
+    let mut w = Writer::with(wire);
     // LONG values must follow all others.
     let long = |s: &Slot| matches!(s.ty, SqlType::Long | SqlType::LongRaw);
     let mut order: Vec<&Slot> = slots.iter().filter(|s| !long(s)).collect();
@@ -443,12 +507,22 @@ pub struct Execute<'a> {
 }
 
 impl Execute<'_> {
+    pub fn wants_row_counts(&self, ver: u8) -> bool {
+        ver >= 7 && self.flags & flag::ROW_COUNTS != 0
+    }
+    /// The id is a hash of the text, so asking once is enough.
+    pub fn wants_sql_id(&self, ver: u8) -> bool {
+        ver >= 8 && self.options & opt::PARSE != 0
+    }
     pub fn body(&self, c: &Core) -> Result<Vec<u8>> {
         let mut i4 = [0u32; 13];
         i4[0] = (self.options & opt::PARSE != 0) as u32;
         i4[1] = self.iterations;
         i4[7] = self.is_query as u32;
         i4[9] = self.flags;
+        if !self.is_query && c.caps.implicit_results() {
+            i4[9] |= flag::IMPLICIT_RESULTS;
+        }
         i4[10] = self.scroll.0;
         i4[11] = self.scroll.1 as u32;
         let ncs = c.caps.ncharset;
@@ -473,6 +547,12 @@ impl Execute<'_> {
         if c.ver >= 5 {
             b = b.int("al8regid_msb", (self.registration >> 32) as i64);
         }
+        if self.wants_row_counts(c.ver) {
+            b = b.out("al8pidmlrc").int("al8pidmlrcbl", self.iterations as i64).out("al8pidmlrcl");
+        }
+        if self.wants_sql_id(c.ver) {
+            b = b.out("al8sqlid").int("al8sqlidbl", 13).out("al8sqlidl");
+        }
         let mut w = c.writer();
         b.encode(&mut w)?;
         w.raw(&self.row_data);
@@ -490,6 +570,10 @@ pub struct Reply {
     pub end: End,
     /// Query id assigned to a registered query.
     pub query_id: u64,
+    /// Rows affected by each iteration, if asked for.
+    pub row_counts: Vec<u64>,
+    pub sql_id: String,
+    pub implicit: Vec<Cursor>,
 }
 
 /// Reader state shared by execute and fetch.
@@ -500,6 +584,8 @@ pub struct Receiver<'a> {
     pub returning_from: Option<usize>,
     /// Row preceding this fetch, for duplicate-column compression.
     pub previous: Option<Vec<Value>>,
+    /// The call asked for row counts and the SQL id.
+    pub extras: (bool, bool),
     present: Option<Vec<u8>>,
     directions: Option<Vec<u8>>,
     cursor: u32,
@@ -509,7 +595,7 @@ pub struct Receiver<'a> {
 impl<'a> Receiver<'a> {
     pub fn new(conn: &'a Connection, defines: Vec<Oac>, slots: &'a [Slot], returning_from: Option<usize>) -> Self {
         let reply = Reply { out: vec![None; slots.len()], ..Default::default() };
-        Receiver { conn, defines, slots, returning_from, previous: None, present: None, directions: None, cursor: 0, reply }
+        Receiver { conn, defines, slots, returning_from, previous: None, extras: (false, false), present: None, directions: None, cursor: 0, reply }
     }
 
     pub fn run(mut self, c: &mut Core, op: u8, body: &[u8]) -> Result<Reply> {
@@ -535,6 +621,15 @@ impl<'a> Receiver<'a> {
                 c.net.ub2()?;
                 let n = self.defines.len().div_ceil(8);
                 self.present = Some(c.net.bytes(n)?);
+            }
+            msg::IMPLICIT_RESULTS => {
+                for _ in 0..c.net.ub4()? {
+                    let n = c.net.ub2()? as usize;
+                    c.net.bytes(n)?;
+                    let cols = read_describe_cursor(&mut c.net, c.ver)?;
+                    let id = c.net.ub4()?;
+                    self.reply.implicit.push(Cursor::new(self.conn, id, cols.into()));
+                }
             }
             msg::IO_VECTOR => {
                 self.row_header(c)?;
@@ -636,6 +731,14 @@ impl<'a> Receiver<'a> {
                 self.reply.query_id = g(4) << 32 | g(0);
             }
         }
+        if self.extras.0 {
+            for _ in 0..c.net.ub4()? {
+                self.reply.row_counts.push(c.net.ub8()?);
+            }
+        }
+        if self.extras.1 {
+            self.reply.sql_id = text(c.net.dalc()?);
+        }
         Ok(())
     }
 }
@@ -659,6 +762,7 @@ pub fn defines_for(columns: &[Column], lob_prefetch: u32, ncharset: u16) -> Vec<
                     o.flags2 = FL2_LOB_PREFETCH;
                     o.chars = lob_prefetch;
                 }
+                119 => o = Oac::for_type(&SqlType::Json, JSON_SIZE, ncharset),
                 109 | 111 => {
                     o.flags = 3;
                     o.size = if o.dty == 109 { 11 } else { 4000 };

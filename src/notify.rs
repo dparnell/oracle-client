@@ -269,6 +269,17 @@ impl Subscription {
                 if ver >= 5 {
                     for _ in 0..c.net.ub4()? {
                         id = c.net.ub8()?;
+                        if ver >= 7 && c.net.sb4()? > 0 {
+                            c.net.clr()?; // name of the registration
+                        }
+                    }
+                }
+                if ver >= 7 {
+                    // Names of the database instance and of the client's notification group.
+                    for _ in 0..2 {
+                        for _ in 0..c.net.ub4()? {
+                            c.net.dalc()?;
+                        }
                     }
                 }
             }

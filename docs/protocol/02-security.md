@@ -54,9 +54,9 @@ secret, as long as the modulus, is the key material.
 | DES | 2 | 8 | | SHA1 | 3 |
 | DES40 | 3 | 8 (weakened) | | | |
 | RC4_256 | 6 | 32 | | | |
-| RC4_56 | 8 | 7 | | | |
-| RC4_128 | 10 | 16 | | | |
-| 3DES112 | 11 | 16 | | | |
+| RC4_56 | 8 | 7 | | SHA512 | 4 |
+| RC4_128 | 10 | 16 | | SHA256 | 5 |
+| 3DES112 | 11 | 16 | | SHA384 | 6 |
 | 3DES168 | 12 | 24 | | | |
 | AES128, 192, 256 | 15, 16, 17 | 16, 24, 32 | | | |
 
@@ -75,7 +75,7 @@ After the two flag bytes, each DATA packet holds `encrypt(data ‖ checksum) ‖
 * **DES40** weakens the key k to `(DES[6762AEDA74EBA4A9](k') xor DES[58D21A890700C5BC](k')) and 0EFE0EFE0EFE0EFE`,
   where k' = k and FEFE…. Every re-keying weakens the current key once more.
 
-**Checksum** = H(data ‖ next bytes of a key stream), as many bytes as H returns. The key stream is RC4 with a 5-byte key.
+**Checksum** = H(data ‖ next bytes of a key stream), as many bytes as H returns. For MD5 and SHA1 the key stream is RC4 with a 5-byte key. The SHA-2 family is [different](#salts-of-the-sha-2-checksums).
 
 **RC4 keys** come from a generator: RC4 with the key `last n bytes of secret ‖ X ‖ IV`, X = `7B` for encryption and `FF`
 for checksums. It encrypts an n-byte block of 15 zeros followed by blanks (`20`); the result k gives the two directions:
@@ -85,10 +85,22 @@ for checksums. It encrypts an n-byte block of 15 zeros followed by blanks (`20`)
 | encryption | k | k with its last byte xor `AA` |
 | checksum | k ‖ `5A` | k ‖ `B4` |
 
+#### Salts of the SHA-2 checksums
+
+They are part of 12c and later. Three AES-128-CBC chains, whose IV always continues from the last block they encrypted, make the salts:
+
+1. The master has the key `first 5 bytes of the secret ‖ FF ‖ 00…` and the first 16 bytes of the negotiated IV.
+2. It encrypts 32 zero bytes. The result is a key k and an IV for the two others. Their keys are k with byte 5 replaced: `5A` for the direction to the
+   server, `B4` to the client.
+3. The salt of a direction begins as zeros, as long as the checksum. For each packet it is encrypted by its chain; the result is the salt of this packet and
+   the input for the next.
+
+Re-keying repeats step 2 with the continued master; the salts are *not* set to zero again.
+
 **Re-keying** happens on both sides after every break/reset. The generators continue where they were and produce new keys.
 DES returns to its first IV and forgets the fixed function.
 
-All eleven ciphers and both checksums are verified, with errors in between.
+All eleven ciphers and all five checksums are verified, with errors in between.
 
 ## Logon (O5LOGON)
 
@@ -129,6 +141,7 @@ Other entries of the second call:
 | `AUTH_ACL` | `8800` |
 | `PROXY_CLIENT_NAME`, `INITIAL_CLIENT_ROLE` | proxy logon |
 | `AUTH_ORA_EDITION` | edition |
+| `AUTH_TOKEN`, `AUTH_HEADER`, `AUTH_SIGNATURE` | see [tokens](#access-tokens) |
 | `AUTH_KPPL_CONN_CLASS`, `AUTH_KPPL_PURITY` | connection class and purity for DRCP |
 | `SESSION_CLIENT_CHARSET` | 873 |
 | `SESSION_CLIENT_LOBATTR` | 1: rows may carry LOB lengths and contents |
@@ -142,7 +155,21 @@ the server does not ask for it.
 | 1 | logon | | `40` | SYSOPER |
 | 2 | change password | | `80` | preliminary (instance not started) |
 | `20` | SYSDBA | | `100` | password present |
-| | | | `400000` | SYSASM |
+| `1000000` | SYSBACKUP (12.1) | | `400000` | SYSASM |
+| `2000000` | SYSDG (12.1) | | `8000000` | SYSRAC (12.2) |
+| `4000000` | SYSKM (12.1) | | `20000000` | access token |
 
 Useful properties returned: `AUTH_VERSION_NO` (11.2.0.1.0 is `0B200100`), `AUTH_SESSION_ID`, `AUTH_SERIAL_NUM`,
 `AUTH_DBNAME`, `AUTH_SC_SERVER_HOST`, `AUTH_SC_INSTANCE_NAME`.
+
+### Access tokens
+
+Newer servers can trust an identity service. The client then makes a single call 115 without a session key or password, over TCPS only:
+
+| key | value |
+|---|---|
+| `AUTH_TOKEN` | the token, a JWT |
+| `AUTH_HEADER` | for tokens bound to a private key: `date: <HTTP date>\n(request-target): <service>\nhost: <address>:<port>` |
+| `AUTH_SIGNATURE` | its RSA signature, PKCS #1 v1.5 with SHA-256, in base 64 |
+
+*Not verified*: no server with this configuration was available, and the mode flag is not from the libraries analysed here but from public descriptions.

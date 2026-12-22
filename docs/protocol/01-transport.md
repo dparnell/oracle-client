@@ -1,15 +1,15 @@
 # 1. Transport: TNS packets
 
-Everything here was observed on the wire or read from the 11.2 client libraries. "Verified" means that this
-client does it successfully against Oracle 11.2.0.1. See [the end of this page](#how-this-was-established) for the
+Everything here was observed on the wire or read from the 11.2 and 21.9 client libraries. "Verified" means that this
+client does it successfully against Oracle 11.2.0.1 or 19.3. See [the end of this page](#how-this-was-established) for the
 sources, and [07-status](07-status.md) for what could not be verified.
 
 Oracle Net carries a byte stream over TCP (or TLS over TCP) in packets. All header integers are big-endian.
 
 | offset | size | meaning |
 |---|---|---|
-| 0 | 2 | total packet length, header included |
-| 2 | 2 | packet checksum, 0 |
+| 0 | 2 | total packet length, header included. **From version 315 on 4 bytes**, once the session is accepted |
+| 2 | 2 | packet checksum, 0; part of the length from version 315 on |
 | 4 | 1 | packet type |
 | 5 | 1 | flags |
 | 6 | 2 | header checksum, 0 |
@@ -31,20 +31,25 @@ Every type, including those that are rare or unused, is described in [08-packet-
 
 | offset | size | meaning | value sent |
 |---|---|---|---|
-| 8 | 2 | version | 314 |
+| 8 | 2 | version | 318 |
 | 10 | 2 | lowest compatible version | 300 |
 | 12 | 2 | service options | `0x0401`, see [interrupts](#breaks-and-interrupts) |
-| 14 | 2 | session data unit (SDU) | 8192, or `SDU` from the descriptor |
+| 14 | 2 | session data unit (SDU) | 8192, or `SDU` from the descriptor, at most 65535 |
 | 16 | 2 | transport data unit | 32767 |
 | 18 | 2 | line turnaround characteristics | `0x4f98` |
 | 20 | 2 | line turnaround value | 0 |
 | 22 | 2 | byte order probe: the number 1 | 1 |
 | 24 | 2 | length of the connect data | |
-| 26 | 2 | offset of the connect data | 58 |
+| 26 | 2 | offset of the connect data | 74 |
 | 28 | 4 | largest connect data the client can receive | 0 |
 | 32 | 2 | security services flags, the same byte twice | see [02-security](02-security.md) |
 | 34 | 24 | zero | |
-| 58 | … | connect data | |
+| 58 | 4 | SDU without the limit of 65535 | |
+| 62 | 4 | TDU, likewise | 2097152 |
+| 66 | 8 | zero | |
+| 74 | … | connect data | |
+
+An 11.2 client sends version 314, no fields after offset 58, and its data from there. Servers of either age accept both forms.
 
 The connect data is the descriptor with the client's identification added:
 
@@ -52,7 +57,10 @@ The connect data is the descriptor with the client's identification added:
 (DESCRIPTION=(CONNECT_DATA=(SERVICE_NAME=orcl)(CID=(PROGRAM=app.exe)(HOST=pc)(USER=me)))(ADDRESS=(PROTOCOL=tcp)(HOST=db)(PORT=1521)))
 ```
 
-Data longer than 230 bytes does not fit in the CONNECT packet. The packet then ends at offset 58, still announcing the
+A 21c client adds `(CONNECTION_ID=…)` to `CONNECT_DATA`: 16 random bytes in base 64, preceded by the text of `CONNECTION_ID_PREFIX`, if any.
+Both sides write it to their traces, which is its only purpose.
+
+Data longer than 230 bytes does not fit in the CONNECT packet. The packet then ends at offset 74, still announcing the
 length, and the text follows in a DATA packet.
 
 ## Replies
@@ -81,6 +89,11 @@ an unknown service.
 | 20 | 2 | data offset |
 | 22 | 1 | bit 4: no security services |
 | 23 | 1 | bit 8: no security services |
+| 32 | 4 | SDU, from version 315 on; replaces the one at 12 |
+| 36 | 4 | TDU, likewise |
+
+ACCEPT itself still has a two-byte length. All packets after it, in both directions, have four bytes if the version is 315 or more. 19c chooses
+318, 11.2.0.1 314.
 
 Unless one of those last two bits is set, or the client declined, the [security negotiation](02-security.md) follows.
 
@@ -103,7 +116,8 @@ client replies with marker 2 and must not wait for another one. The reply then c
 A server process that computes looks for markers now and then. One that sleeps, as in `DBMS_LOCK.SLEEP`, does not look
 until it wakes up. TCP urgent data solves this: if both sides set option `0x0400` in CONNECT and ACCEPT, the client sends
 the single urgent byte `!` before marker 3. Verified: with it a sleeping call ends at once, without it only when the
-sleep is over. The native Windows client does not set the option, so it has to wait.
+sleep is over. The native Windows client does not set the option, so it has to wait. The 19.3 server here does not accept it, so
+there everybody waits.
 
 After every reset both sides restart their encryption keys, see [02-security](02-security.md). Markers themselves are
 never encrypted.
@@ -113,12 +127,17 @@ never encrypted.
 With `PROTOCOL=tcps` the socket starts with a TLS handshake and everything above runs inside it. Urgent data is not
 available. `(SECURITY=(SSL_SERVER_CERT_DN="..."))` names the expected certificate subject.
 
+## Proxy
+
+An address with `(HTTPS_PROXY=host)(HTTPS_PROXY_PORT=port)` is reached through an HTTP proxy: the client sends `CONNECT host:port HTTP/1.1` with a
+`Host` header there and goes on as usual after a `2xx` answer. Meant for TCPS, but it does not depend on it.
+
 ## How this was established
 
-* Packets of the original `oci.dll`/`oraociei11.dll` (11.2.0.4, Windows), recorded through a TCP proxy and compared
+* Packets of the original `oci.dll`/`oraociei11.dll` (11.2.0.4, Windows) and `oraociei21.dll` (21.9), recorded through a TCP proxy and compared
   with those of this client.
 * Static analysis of the libraries with Ghidra, above all the tables that describe every call ([05](05-native-call-schema.md)).
-* The bytecode of `ojdbc6.jar` as a second, independent description of the common part.
-* Experiments with a live 11.2.0.1 server.
+* The bytecode of `ojdbc6.jar` and `ojdbc8.jar` (21.9) as a second, independent description of the common part.
+* Experiments with live 11.2.0.1 and 19.3 servers.
 
 None of Oracle's code is reproduced in this project.

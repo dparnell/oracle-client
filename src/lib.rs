@@ -24,20 +24,21 @@ pub mod net;
 pub mod notify;
 pub mod pool;
 pub mod rpc;
+pub mod soda;
 pub mod sql;
 pub mod statement;
 pub mod ttc;
 pub mod txn;
 pub mod types;
 
-pub use connection::{Config, Connection, Privilege, Purity};
+pub use connection::{AccessToken, Config, Connection, Privilege, Purity};
 pub use error::{BatchError, DbError, Error, Result};
 pub use failover::{Failover, FailoverEvent, FailoverMode};
 pub use lob::Lob;
 pub use rpc::ClientInfo;
 pub use statement::{Bind, Column, Cursor, Dir, Executed, Params, Row, Rows, Scroll, Statement, ToBind};
 pub use ttc::codec::Encoding;
-pub use types::{FromValue, IntervalDS, IntervalYM, Number, Object, ObjectType, Rowid, SqlType, Timestamp, TypeKind, Value, Zone};
+pub use types::{FromValue, IntervalDS, IntervalYM, Json, Number, Object, ObjectType, Rowid, SqlType, Timestamp, TypeKind, Value, Zone};
 
 /// Compiles the examples in the guide.
 #[cfg(doctest)]

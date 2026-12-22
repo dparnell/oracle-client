@@ -9,8 +9,8 @@ A reference of all types, one entry each. There are two levels:
 
 **Evidence** is one of these:
 
-* *wire*: seen in a recording of the 11.2 client or of this one with an 11.2.0.1 server.
-* *library*: read from the 11.2.0.4 client library or the JDBC driver, never seen on the wire.
+* *wire*: seen in a recording of the original client (11.2 or 21.9) or of this one, with an 11.2.0.1 or 19.3 server.
+* *library*: read from the client libraries or the JDBC driver, never seen on the wire.
 * *name only*: the number is commonly known by this name, but the 11.2 client has no code for it.
 
 → is client to server, ← server to client.
@@ -18,7 +18,8 @@ A reference of all types, one entry each. There are two levels:
 ## TNS packets
 
 Every packet starts with the same eight bytes, big-endian: ub2 length (including these), ub2 packet checksum, ub1 type,
-ub1 flags, ub2 header checksum. The checksums are 0. For example a COMMIT:
+ub1 flags, ub2 header checksum. The checksums are 0. In sessions of version 315 and later the length has four bytes and there is no packet checksum:
+`00 00 00 0D 06 00 00 00`. For example a COMMIT:
 
 ```text
 00 0D 00 00 06 00 00 00   length 13, type 6 (DATA)
@@ -53,7 +54,8 @@ of their own; all others share the one for a protocol error.
 Asks a listener, or the server process it hands the socket to, for a session. It is the first packet on a connection and is
 repeated after RESEND or REDIRECT.
 
-Body: 50 fixed bytes, then the connect data (from offset 58).
+Body: 50 fixed bytes, then the connect data (from offset 58). From version 315 on 66 bytes, with SDU and TDU as ub4 at the end, and data from offset 74. The
+example is from an 11.2 client.
 
 ```text
 01 3A  01 2C              version 314, oldest compatible 300
@@ -86,6 +88,8 @@ Ends the search for a server. The smaller SDU and the common options are now fix
 41 41                     security services flags; bit 4 of the first or bit 8 of the second: none
 00 × 8
 ```
+
+Version 318 as accepted by 19c is the same with `01 3E`, and has two more fields at the end: ub4 SDU and ub4 TDU. The packets that follow have four-byte lengths.
 
 ### 4 REFUSE
 
@@ -201,9 +205,10 @@ starts. The [representation of integers](03-ttc.md#primitives) depends on the co
 | 17 | [PFN](#17-pfn-piggyback-function) | → | function call without a reply | wire |
 | 19 | [FOB](#19-fob-flush-out-binds) | ↔ | the server wants to go on sending | wire |
 | 21 | [BVC](#21-bvc-bit-vector) | ← | which columns the next row contains | wire |
-| 23 | [SPF](#23-spf-server-piggyback) | ← | change of session state | library |
+| 23 | [SPF](#23-spf-server-piggyback) | ← | change of session state | library, some kinds wire |
+| 27 | [IMP](#27-imp-implicit-results) | ← | result sets returned by PL/SQL (12c) | wire |
 
-5, 10, 18, 20 and 22 are not used: receiving one is a protocol error.
+5, 10, 18, 20, 22 and 24 to 26 are not used by this client: receiving one is a protocol error.
 
 A reply is any number of messages, ended by OER or STA:
 
@@ -386,6 +391,21 @@ The server reports a change nobody asked for, in front of any reply. ub1 kind, t
 | 4 | OCSESSRET | session given by a connection pool: ub2, ub1, properties, ub4 flags, ub4 session, ub2 serial number |
 | 5 | OCSSYNC | session attributes: ub2, ub1, ub4 count, ub1, keywords, ub4 flags |
 | 6 | OCXSSS | security session events of XDB. Not decoded: a protocol error in this client |
+| 7 | OCLTXID | DALC id of the next transaction, for Transaction Guard |
+| 8 | OCAPPCONTCTL | context for repeating a request (Application Continuity): ub2, ub1, ub4, ub4, ub1, DALC. Read and ignored |
+| 9 | OCXSSS2 | like 6 |
+| 10 | | signatures of the session state: ub2, ub1, 3 × ub8. Read and ignored |
+| 11 | OCSHRDKEY | key of the current shard. Read and ignored |
+
+### 27 IMP: implicit results
+
+ub4 number of results; each has an identification (ub2 length, bytes), a description as in [DCB](#16-dcb-describe) from the row size on, and a ub4 cursor
+number. Only sent if element 9 of `al8i4` allows it. Details: [03-ttc](03-ttc.md#implicit-results).
+
+```text
+N: 1B  02 00 00 00  17 00 <23 bytes>  16 00 00 00  01 00 00 00  …  07 00 00 00  …
+       2 results    identification     row size 22  1 column         cursor 7
+```
 
 ## Notifications
 

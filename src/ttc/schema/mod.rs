@@ -5,7 +5,7 @@
 //! [`table`] can be issued without hand-written marshalling.
 pub mod table;
 
-use super::codec::{Encoding, Writer};
+use super::codec::{Wire, Writer};
 use crate::error::{Error, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,15 +51,15 @@ enum Arg {
 pub struct CallBuilder {
     fields: &'static [Field],
     ver: u8,
-    enc: Encoding,
+    wire: Wire,
     args: Vec<Option<Arg>>,
     error: Option<String>,
 }
 
 impl CallBuilder {
-    pub fn new(op: u8, ver: u8, enc: Encoding) -> Result<Self> {
+    pub fn new(op: u8, ver: u8, wire: impl Into<Wire>) -> Result<Self> {
         let fields = table::call(op).ok_or_else(|| Error::proto(format!("no schema for function {op}")))?;
-        Ok(Self { fields, ver, enc, args: fields.iter().map(|_| None).collect(), error: None })
+        Ok(Self { fields, ver, wire: wire.into(), args: fields.iter().map(|_| None).collect(), error: None })
     }
 
     fn set(mut self, name: &str, a: Arg) -> Self {
@@ -100,7 +100,7 @@ impl CallBuilder {
         // Character data is length-prefixed because the client announces length conversion in the
         // datatype negotiation; binary data is sent as is.
         let chr = self.fields.iter().any(|f| f.name == ptr && f.ty == Ty::Chr);
-        let d = if chr { Writer::new().clr(v).buf.clone() } else { v.to_vec() };
+        let d = if chr { Writer::with(self.wire).clr(v).buf.clone() } else { v.to_vec() };
         self.data(ptr, d).int(len, v.len() as i64)
     }
     /// Sets an input array of UB4 values and its count field.
@@ -108,7 +108,7 @@ impl CallBuilder {
         if v.is_empty() {
             return self;
         }
-        let mut w = Writer::with(self.enc);
+        let mut w = Writer::with(self.wire);
         v.iter().for_each(|x| {
             w.ub4(*x);
         });
@@ -155,6 +155,7 @@ impl CallBuilder {
 
 #[cfg(test)]
 mod tests {
+    use super::super::codec::Encoding;
     use super::*;
 
     #[test]
@@ -204,7 +205,7 @@ mod tests {
         for op in 0..=255u8 {
             for f in table::call(op).unwrap_or(&[]) {
                 assert!(!f.name.is_empty());
-                assert!(f.ver <= 6, "{op} {}", f.name);
+                assert!(f.ver <= 16, "{op} {}", f.name);
                 if let Ty::Struct(id) = f.ty {
                     assert!(f.is_pointer() || table::structure(id).is_some(), "{op} {}", f.name);
                 }

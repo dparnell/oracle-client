@@ -21,10 +21,15 @@ There is no alignment. Everything else is built from these and otherwise the sam
 
 | name | encoding |
 |---|---|
-| **CLR** | bytes. Up to 64: a length byte, then the data. Longer: `FE`, chunks of at most 64 bytes with a length byte each, `00`. `00` and `FF` alone are null |
+| **CLR** | bytes. Up to 64: a length byte, then the data. Longer: `FE`, chunks of at most 64 bytes with a length byte each, `00`. `00` and `FF` alone are null. See [big chunks](#big-chunks) for newer servers |
 | **DALC** | ub4 length; if not zero, a CLR. The two lengths may differ after character set conversion: the CLR's is right |
 | **keyword** | DALC text, DALC binary, ub2 number |
 | **key/value** | DALC key, DALC value, ub4 flags |
+
+#### Big chunks
+
+If both sides set bit `20` of compile capability 37, the chunks after `FE` have a ub4 length instead of a byte, and may be larger; a ub4 0 ends them. This
+also applies to LOB data and to the lists of batch errors. Values of up to 252 bytes keep the short form.
 
 In universal form the width of a field does not show, so a wrong one goes unnoticed. The widths in these documents are those of the
 native form and were checked with it. Values of columns and binds, such as NUMBER or DATE, are not integers in this sense: they
@@ -65,10 +70,37 @@ after the server's DTY. Other machines would have other numbers: with one that d
 
 | compile capability | meaning |
 |---|---|
-| 7 | **field version**: 6 for 11.2. Many calls have fields that exist only from some version on. Both sides use the lower one |
+| 7 | [**field version**](#field-versions). Many calls have fields that exist only from some version on. Both sides use the lower one |
 | 15, bit 1 | replies end with a status word |
+| 23 | LOB features; `CF` is what a client with JSON support sends |
 | 27 | two-byte type codes |
 | 37, bit 2 | newer time zone data |
+| 37, bit 8 | logical transaction ids in server piggybacks |
+| 37, bit `10` | implicit results |
+| 37, bit `20` | [big chunks](#big-chunks) |
+| 42, bit 1 | LOB values may be sent behind a locator that belongs to no stored LOB |
+| run-time 6, bit 4 | VARCHAR2 and RAW up to 32767 bytes |
+
+### Field versions
+
+| version | release | | version | release |
+|---|---|---|---|---|
+| 1, 2 | 8.2, 9.2 | | 8, 9 | 12.2 |
+| 3, 4 | 10.1, 10.2 | | 10, 11 | 18.1 |
+| 5 | 11.1 | | 12, 13 | 19.1, 19.3 |
+| 6 | 11.2 | | 14, 15 | 20.1 |
+| 7 | 12.1 | | 16 | 21 |
+
+The names come from the JDBC driver, except the last. The 19.3 server here announces 12. Clients announce the version of their release; 21.9 sends 16, as this client does.
+
+What the versions change besides the [arguments of the calls](05-native-call-schema.md):
+
+| from | change |
+|---|---|
+| 7 | OER has the full error number and row count; the reply to a subscription has more lists; a row count for each iteration |
+| 8 | descriptors have eight bytes of flags and a collation; the server returns SQL ids |
+| 14 | OER has SQL type and checksum; the type JSON |
+| 16 | shard numbers in queue calls |
 
 ## Messages
 
@@ -91,6 +123,7 @@ Each one is described with examples in [08-packet-types](08-packet-types.md#ttc-
 | 15 | WRN | ← | warning: ub2 code, ub2 length, ub2 flags, CLR text |
 | 19 | FOB | ← | the server wants to continue sending; the client answers with `13` (19) |
 | 23 | SPF | ← | server piggyback: session state changes |
+| 27 | IMP | ← | [implicit results](#implicit-results) |
 
 A reply is any sequence of messages, ended by OER or STA. The sequence number runs from 1 to 255 and starts again at 1.
 
@@ -124,6 +157,9 @@ In order:
 | batch codes | ub4 n; if n > 0, n × ub2 as a list | |
 | batch rows | ub4 n; if n > 0, n × ub4 as a list | |
 | batch messages | ub4 n; if n > 0: ub1, n × keyword | |
+| error | ub4 | version ≥ 7: the same number; the first one cannot exceed 65535 |
+| rows | ub8 | version ≥ 7: the same count |
+| SQL type, checksum | ub4, ub4 | version ≥ 14 |
 | message | CLR | only if error ≠ 0 |
 
 A list is, in universal form, a byte (`FE` or a count) and the numbers; after `FE` each has one more length byte in front and a `00` ends the
@@ -149,7 +185,7 @@ Its array `al8i4` has 13 elements; those in use:
 | 0 | 1 when parsing |
 | 1 | rows to fetch, or iterations |
 | 7 | 1 for queries |
-| 9 | flags: 2 scrollable, `80` keep open at the end |
+| 9 | flags: 2 scrollable, `80` keep open at the end, `4000` count the rows of each iteration, `8000` implicit results are welcome |
 | 10, 11 | scroll orientation and row |
 
 Usual sequences:
@@ -163,7 +199,23 @@ Usual sequences:
 * **DML with RETURNING**: option `400`. For each iteration an RXD with, per returned bind, ub4 count and the values.
 * **REF CURSOR and nested cursors** arrive as a description and a cursor number; they are defined and fetched like queries.
 
+The RPA of the reply ends, if asked for, with: the change notification's query id (version ≥ 4), the row counts (ub4 n, n × ub8; version ≥ 7), the SQL id
+as a DALC (version ≥ 8).
+
 Cursors are closed with piggyback 105, a list of cursor numbers.
+
+### Implicit results
+
+PL/SQL may return result sets with `DBMS_SQL.RETURN_RESULT`. They arrive before the end of the call:
+
+```text
+1B  ub4 number of results
+    each: ub2 length, bytes (a cursor identification)
+          ub4 maximum row size, ub4 number of columns, ub1 if not 0, columns, DALC, 4 * ub4, DALC      (as in DCB)
+          ub4 cursor number
+```
+
+The cursors are then defined and fetched like a REF CURSOR.
 
 **Scrolling**: execute with flags `82` and position (1, 1). Each fetch is an execute with options `40040|8000`, the same
 flags, an orientation (2 next, 8 last, `20` absolute) and a row number. Other movements are computed by the client.
@@ -171,13 +223,14 @@ flags, an orientation (2 next, 8 last, `20` absolute) and a row number. Other mo
 ### Descriptors
 
 Binds, defines and columns share one structure: ub1 type, ub1 flags (3; `40` for PL/SQL tables), ub1 precision, sb1 scale,
-ub4 size in bytes, ub4 table elements, ub4 flags, DALC type OID, ub2 type version, ub2 character set, ub1 form (1 database, 2 national),
-ub4 size in characters.
+ub4 size in bytes, ub4 table elements, ub4 flags (ub8 from version 8 on), DALC type OID, ub2 type version, ub2 character set, ub1 form (1 database, 2 national),
+ub4 size in characters, ub4 collation (version ≥ 8).
 
 The second *flags* field asks for LOB prefetch with
 `2000000`; the size in characters is then the number of units wanted with each row.
 
-A column (DCB) adds ub1 nullable, ub1, and DALC name, type schema and type name, ub2 position, ub4 flags.
+A column (DCB) adds ub1 nullable, ub1, and DALC name, type schema and type name, ub2 position, ub4 flags. Flags: `100` the column has an `IS JSON`
+constraint, `800` its contents are binary JSON.
 
 ### Rows
 
@@ -208,10 +261,12 @@ For binds, LONG values go after all others of the row.
 | 119 | describe | 162, 163 | DRCP session get, release |
 | 121 | enqueue | | |
 
-Client info has its flags at the end: 1 identifier, 8 module, 16 action, 256 client info. An empty text with its pointer
+Client info has its flags at the end: 1 identifier, 8 module, 16 action, 256 client info, 512 database operation (version ≥ 7). An empty text with its pointer
 present clears an attribute.
 
 ## Server piggybacks (SPF)
 
 ub1 kind, then: 1, 3 = ub2, ub1; 2 = ub2 length, ub1, bytes; 4 = session state of a DRCP connection (ub2, ub1, properties,
 ub4 flags, ub4 session, ub2 serial; flag 4: it is a new session); 5 = ub2, ub1, ub4 count, ub1, keywords, ub4.
+Since 12c: 7 = DALC logical transaction id (Transaction Guard); 8 = replay context of Application Continuity (ub2, ub1, ub4, ub4, ub1, DALC); 10 = session
+signatures (ub2, ub1, 3 × ub8); 11 = sharding key.

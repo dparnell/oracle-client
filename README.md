@@ -17,7 +17,7 @@ for row in conn.query("select ename, sal from emp where deptno = :1", &[&10])? {
 | [docs/protocol/](docs/protocol/01-transport.md) | the network protocol: [transport](docs/protocol/01-transport.md), [security](docs/protocol/02-security.md), [calls](docs/protocol/03-ttc.md), [types](docs/protocol/04-types.md), [call schema](docs/protocol/05-native-call-schema.md), [features](docs/protocol/06-features.md), [status](docs/protocol/07-status.md), [every packet type](docs/protocol/08-packet-types.md) |
 | [examples/](examples) | a program for each feature |
 
-This is a Rust library with its own API, not a drop-in replacement for `oci.dll`. Developed against Oracle 11.2; other versions are untested.
+This is a Rust library with its own API, not a drop-in replacement for `oci.dll`. Tested with Oracle 11.2 and 19c; it also has what the 21c client added, as far as [that could be done](docs/coverage.md).
 
 ## Examples
 
@@ -28,9 +28,9 @@ $env:ORA_USER = "scott"; $env:ORA_PASSWORD = "..."; $env:ORA_CONNECT = "dbhost:1
 cargo run --example queries
 ```
 
-`connect` `sql` `queries` `plsql` `lobs` `objects` `transactions` `queues` `direct_load` `pool` `notifications` `encryption` `failover` `describe` `session` `admin`
+`connect` `sql` `queries` `plsql` `lobs` `objects` `transactions` `queues` `direct_load` `pool` `notifications` `encryption` `failover` `describe` `session` `json` `soda` `newer_servers` `admin`
 
-`admin stop` shuts the database down. The others are harmless, but some need extra rights (queues, types, `ALTER SYSTEM`).
+`admin stop` shuts the database down. The others are harmless, but some need extra rights (queues, types, `ALTER SYSTEM`, the role `SODA_APP`).
 
 ## Tests
 

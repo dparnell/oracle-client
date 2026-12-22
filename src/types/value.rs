@@ -1,5 +1,6 @@
 //! Dynamic values, SQL types and conversions to and from Rust types.
 use super::datetime::{IntervalDS, IntervalYM, Timestamp, Zone};
+use super::json::Json;
 use super::number::Number;
 use super::object::{Object, ObjectType};
 use super::rowid::Rowid;
@@ -35,6 +36,10 @@ pub enum SqlType {
     Bfile,
     /// REF CURSOR or nested cursor.
     Cursor,
+    /// PL/SQL BOOLEAN, as a bind since 12.1.
+    Boolean,
+    /// JSON type, since 21c. For older servers such binds become text.
+    Json,
     /// Named object, collection, XMLTYPE or other opaque type.
     Object(Arc<ObjectType>),
     /// REF to an object of the given type.
@@ -71,6 +76,8 @@ impl SqlType {
             Blob => (113, 0),
             Bfile => (114, 0),
             Cursor => (102, 0),
+            Boolean => (252, 0),
+            Json => (119, 0),
             Object(_) => (109, 0),
             Ref(_) => (111, 0),
             Other(n) => (*n, 0),
@@ -103,6 +110,8 @@ impl SqlType {
             (113, _) => Blob,
             (114 | 115, _) => Bfile,
             (102 | 116, _) => Cursor,
+            (252, _) => Boolean,
+            (119, _) => Json,
             (n, _) => Other(n),
         }
     }
@@ -122,7 +131,8 @@ impl SqlType {
             IntervalYM => 5,
             Rowid => 128,
             Clob | NClob | Blob | Bfile | URowid => 4000,
-            Cursor => 1,
+            Cursor | Boolean => 1,
+            Json => crate::exec::JSON_SIZE,
             Object(_) => 11,
             Ref(_) => 4000,
             Other(_) => 4000,
@@ -154,6 +164,8 @@ pub enum Value {
     Object(Object),
     /// Reference to an object, in wire form.
     Ref(Vec<u8>),
+    Boolean(bool),
+    Json(Json),
     /// PL/SQL index-by table.
     Array(Vec<Value>),
 }
@@ -183,6 +195,8 @@ impl Value {
             Value::Cursor(_) => SqlType::Cursor,
             Value::Object(o) => SqlType::Object(o.object_type().clone()),
             Value::Ref(_) => SqlType::Other(111),
+            Value::Boolean(_) => SqlType::Boolean,
+            Value::Json(_) => SqlType::Json,
             Value::Array(v) => v.iter().find(|x| !x.is_null()).map_or(SqlType::Varchar, Value::sql_type),
         }
     }
@@ -219,6 +233,7 @@ impl FromValue for Number {
             Value::Float(f) => f.to_string().parse(),
             Value::Double(f) => Number::from_f64(*f),
             Value::Text(s) => s.parse(),
+            Value::Boolean(b) => Ok((*b as u8).into()),
             _ => mismatch(v, "a number"),
         }
     }
@@ -251,6 +266,7 @@ impl FromValue for f32 {
 impl FromValue for bool {
     fn from_value(v: &Value) -> Result<Self> {
         match v {
+            Value::Boolean(b) => Ok(*b),
             Value::Text(s) => match s.trim().to_ascii_uppercase().as_str() {
                 "Y" | "TRUE" | "1" => Ok(true),
                 "N" | "FALSE" | "0" => Ok(false),
@@ -271,6 +287,8 @@ impl FromValue for String {
             Value::IntervalYM(i) => i.to_string(),
             Value::IntervalDS(i) => i.to_string(),
             Value::Rowid(r) => r.to_string(),
+            Value::Boolean(b) => b.to_string().to_uppercase(),
+            Value::Json(j) => j.as_str().map_or_else(|| j.to_string(), str::to_string),
             Value::URowid(r) => super::rowid::urowid_text(r),
             Value::Bytes(b) | Value::Ref(b) => crate::auth::hex(b),
             Value::Lob(l) if l.is_text() => l.read_to_string()?,
@@ -303,6 +321,36 @@ direct! {
     Cursor, Cursor, "a cursor";
     Object, Object, "an object";
 }
+/// Reads the JSON type, and JSON text or images in other columns.
+impl FromValue for Json {
+    fn from_value(v: &Value) -> Result<Self> {
+        let bytes = |b: &[u8]| match std::str::from_utf8(b) {
+            Ok(s) => s.parse(),
+            Err(_) => Json::from_oson(b),
+        };
+        Ok(match v {
+            Value::Json(j) => j.clone(),
+            Value::Null => Json::Null,
+            Value::Text(s) => s.parse()?,
+            Value::Bytes(b) => bytes(b)?,
+            Value::Lob(l) if l.is_text() => l.read_to_string()?.parse()?,
+            Value::Lob(l) => bytes(&l.read_to_vec()?)?,
+            Value::Number(n) => Json::Number(n.clone()),
+            Value::Float(x) => Json::Float(*x),
+            Value::Double(x) => Json::Double(*x),
+            Value::Boolean(b) => Json::Bool(*b),
+            Value::Timestamp(t) => Json::Timestamp(*t),
+            Value::IntervalYM(i) => Json::IntervalYM(*i),
+            Value::IntervalDS(i) => Json::IntervalDS(*i),
+            _ => return mismatch(v, "JSON"),
+        })
+    }
+}
+impl From<Json> for Value {
+    fn from(v: Json) -> Value {
+        Value::Json(v)
+    }
+}
 impl FromValue for Rowid {
     fn from_value(v: &Value) -> Result<Self> {
         match v {
@@ -315,7 +363,7 @@ impl FromValue for Rowid {
 }
 macro_rules! into_value { ($($t:ty => $v:ident;)*) => { $(impl From<$t> for Value { fn from(v: $t) -> Value { Value::$v(v.into()) } })* } }
 into_value! { String => Text; &str => Text; Vec<u8> => Bytes; &[u8] => Bytes; Number => Number; f32 => Float; f64 => Double; Rowid => Rowid; }
-/// Bound as NUMBER 1 or 0.
+/// Bound as NUMBER 1 or 0. For a PL/SQL BOOLEAN use [`SqlType::Boolean`] or [`Value::Boolean`].
 impl From<bool> for Value {
     fn from(v: bool) -> Value {
         Value::Number((v as u8).into())
@@ -382,6 +430,7 @@ pub(crate) fn scalar_wire(v: &Value, ty: &SqlType, cs: Charsets) -> Result<Vec<u
         T::TimestampTz => ts()?.to_timestamp_tz_wire()?,
         T::IntervalYM => IntervalYM::from_value(v)?.to_wire(),
         T::IntervalDS => IntervalDS::from_value(v)?.to_wire(),
+        T::Boolean => if bool::from_value(v)? { vec![1, 1] } else { vec![0] },
         T::Ref(_) | T::Other(_) => Vec::from_value(v)?,
         _ => return mismatch(v, "a scalar of the bind type"),
     })
@@ -400,6 +449,7 @@ pub(crate) fn scalar_value(b: Vec<u8>, dty: u8, charset: u16) -> Result<Value> {
         183 | 190 => Value::IntervalDS(IntervalDS::from_wire(&b)?),
         110 | 111 => Value::Ref(b),
         208 => Value::URowid(b),
+        252 => Value::Boolean(b.last() == Some(&1)),
         _ => Value::Bytes(b),
     })
 }

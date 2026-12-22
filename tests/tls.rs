@@ -75,4 +75,18 @@ fn certificates_are_checked() {
     assert_eq!(code("", TlsOptions::default()), Some(28860));
     assert_eq!(code("(SECURITY=(SSL_SERVER_CERT_DN=\"CN=localhost, O=oraclient test, C=XX\"))", trusted()), Some(12514));
     assert_eq!(code("(SECURITY=(SSL_SERVER_CERT_DN=\"CN=other\"))", trusted()), Some(29003));
+
+    // The same trust from a wallet directory.
+    let dir = std::env::temp_dir().join(format!("oraclient-wallet-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let wallet = format!("(SECURITY=(WALLET_LOCATION={}))", dir.display());
+    assert!(dial(port, &wallet, TlsOptions::default()).unwrap_err().to_string().contains("neither"));
+    std::fs::copy(trusted().ca_file.unwrap(), dir.join("ewallet.pem")).unwrap();
+    assert_eq!(code(&wallet, TlsOptions::default()), Some(12514));
+    std::fs::remove_dir_all(&dir).unwrap();
+    // Tokens never travel in the clear.
+    let mut c = oraclient::Config::new("", "", &format!("127.0.0.1:{port}/x"));
+    c.token = Some(oraclient::AccessToken::bearer("t"));
+    c.connect_timeout = Some(Duration::from_secs(2));
+    assert!(c.connect().is_err());
 }

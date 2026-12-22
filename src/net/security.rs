@@ -8,6 +8,7 @@ use des::{Des, TdesEde2, TdesEde3};
 use md5::Md5;
 use num_bigint::BigUint;
 use sha1::{Digest, Sha1};
+use sha2::{Sha256, Sha384, Sha512};
 
 /// How strongly one side wants a protection, as in `SQLNET.ENCRYPTION_CLIENT`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -82,6 +83,9 @@ algorithms! {
     Checksum {
         Md5 = 1, "MD5";
         Sha1 = 3, "SHA1";
+        Sha512 = 4, "SHA512";
+        Sha256 = 5, "SHA256";
+        Sha384 = 6, "SHA384";
     }
 }
 
@@ -103,7 +107,7 @@ impl Default for Security {
             encryption: Level::Accepted,
             encryption_types: vec![Aes256, Aes192, Aes128, TripleDes168, TripleDes112, Rc4_256, Rc4_128, Rc4_56, Des56, Rc4_40, Des40],
             checksum: Level::Accepted,
-            checksum_types: vec![Checksum::Sha1, Checksum::Md5],
+            checksum_types: vec![Checksum::Sha256, Checksum::Sha384, Checksum::Sha512, Checksum::Sha1, Checksum::Md5],
         }
     }
 }
@@ -398,6 +402,83 @@ impl Streams {
     }
 }
 
+/// AES-128 in CBC mode without padding, continuing from one buffer to the next.
+struct Chain {
+    aes: aes::Aes128,
+    last: [u8; 16],
+}
+
+impl Chain {
+    fn new(key: &[u8], iv: &[u8]) -> Chain {
+        Chain { aes: aes::Aes128::new(GenericArray::from_slice(key)), last: iv.try_into().expect("16 bytes") }
+    }
+    fn encrypt(&mut self, data: &mut [u8]) {
+        for b in data.chunks_exact_mut(16) {
+            b.iter_mut().zip(self.last).for_each(|(b, l)| *b ^= l);
+            self.aes.encrypt_block(GenericArray::from_mut_slice(b));
+            self.last.copy_from_slice(b);
+        }
+    }
+}
+
+/// Salts of SHA-2 checksums: each is the encryption of the one before.
+struct AesSalts {
+    master: Chain,
+    block: [u8; 32],
+    server: bool,
+    send: (Chain, Vec<u8>),
+    receive: (Chain, Vec<u8>),
+}
+
+impl AesSalts {
+    fn new(secret: &[u8], iv: &[u8], size: usize, server: bool) -> AesSalts {
+        // As with RC4, only 40 bits of the secret are used.
+        let mut key = [0; 16];
+        key[..5].copy_from_slice(&secret[..5]);
+        key[5] = 0xFF;
+        let iv = &iv[..16];
+        let mut s = AesSalts { master: Chain::new(&key, iv), block: [0; 32], server, send: (Chain::new(&key, iv), vec![0; size]), receive: (Chain::new(&key, iv), vec![0; size]) };
+        s.renew();
+        s
+    }
+    fn renew(&mut self) {
+        self.master.encrypt(&mut self.block);
+        let (key, iv) = self.block.split_at(16);
+        self.master = Chain::new(key, iv);
+        let chain = |mark| {
+            let mut k = key.to_vec();
+            k[5] = mark;
+            Chain::new(&k, iv)
+        };
+        let (to_server, to_client) = (chain(0x5A), chain(0xB4));
+        (self.send.0, self.receive.0) = if self.server { (to_client, to_server) } else { (to_server, to_client) };
+    }
+}
+
+enum Salts {
+    Rc4(Box<Streams>),
+    Aes(Box<AesSalts>),
+}
+
+impl Salts {
+    fn next(&mut self, size: usize, send: bool) -> Vec<u8> {
+        match self {
+            Salts::Rc4(s) => if send { &mut s.send } else { &mut s.receive }.stream(size),
+            Salts::Aes(s) => {
+                let (chain, salt) = if send { &mut s.send } else { &mut s.receive };
+                chain.encrypt(salt);
+                salt.clone()
+            }
+        }
+    }
+    fn renew(&mut self) {
+        match self {
+            Salts::Rc4(s) => s.renew(),
+            Salts::Aes(s) => s.renew(),
+        }
+    }
+}
+
 /// Raw block encryption or decryption of one block in place.
 trait Block: Send {
     fn size(&self) -> usize;
@@ -575,13 +656,16 @@ fn digest(kind: Checksum, data: &[u8], salt: &[u8]) -> Vec<u8> {
     match kind {
         Checksum::Md5 => Md5::new().chain_update(data).chain_update(salt).finalize().to_vec(),
         Checksum::Sha1 => Sha1::new().chain_update(data).chain_update(salt).finalize().to_vec(),
+        Checksum::Sha256 => Sha256::new().chain_update(data).chain_update(salt).finalize().to_vec(),
+        Checksum::Sha384 => Sha384::new().chain_update(data).chain_update(salt).finalize().to_vec(),
+        Checksum::Sha512 => Sha512::new().chain_update(data).chain_update(salt).finalize().to_vec(),
     }
 }
 
 /// Active protection of a session.
 pub struct Protection {
     cipher: Option<(Encryption, Cipher)>,
-    checksum: Option<(Checksum, Streams)>,
+    checksum: Option<(Checksum, Salts)>,
 }
 
 impl std::fmt::Debug for Protection {
@@ -594,7 +678,12 @@ impl Protection {
     fn new(encryption: Option<Encryption>, checksum: Option<Checksum>, secret: &[u8], iv: &[u8], server: bool) -> Result<Protection> {
         Ok(Protection {
             cipher: encryption.map(|e| Cipher::new(e, secret, iv, server).map(|c| (e, c))).transpose()?,
-            checksum: checksum.map(|c| (c, Streams::new(secret, 5, iv, true, server))),
+            checksum: match checksum {
+                Some(c @ (Checksum::Md5 | Checksum::Sha1)) => Some((c, Salts::Rc4(Box::new(Streams::new(secret, 5, iv, true, server))))),
+                Some(_) if secret.len() < 5 || iv.len() < 16 => return Err(net(12650, "the key exchange is too short for SHA-2 checksums")),
+                Some(c) => Some((c, Salts::Aes(Box::new(AesSalts::new(secret, iv, digest(c, &[], &[]).len(), server))))),
+                None => None,
+            },
         })
     }
     pub fn encryption(&self) -> Option<Encryption> {
@@ -611,7 +700,7 @@ impl Protection {
     pub(super) fn seal(&mut self, data: &[u8]) -> Vec<u8> {
         let mut v = data.to_vec();
         if let Some((kind, s)) = &mut self.checksum {
-            let salt = s.send.stream(digest(*kind, &[], &[]).len());
+            let salt = s.next(digest(*kind, &[], &[]).len(), true);
             v.extend(digest(*kind, data, &salt));
         }
         if let Some((_, c)) = &mut self.cipher {
@@ -630,7 +719,7 @@ impl Protection {
             let n = digest(*kind, &[], &[]).len();
             let at = v.len().checked_sub(n).ok_or_else(|| Error::proto("protected packet without checksum"))?;
             let sum = v.split_off(at);
-            if sum != digest(*kind, &v, &s.receive.stream(n)) {
+            if sum != digest(*kind, &v, &s.next(n, false)) {
                 return Err(net(12656, "cryptographic checksum mismatch"));
             }
         }
@@ -727,13 +816,44 @@ AES256 fd1317ed0a9a23a46551e0ea67a904240c b48baaa7533e4c4d26f2f52d147c45fa01 c17
                 assert_eq!(digest(kind, &seq(20, 4 + i as u8), &s.send.stream(w.len())), w);
             }
         }
+        for (kind, want) in [
+            (
+                Checksum::Sha256,
+                [
+                    "5a473220aaf9268606939ff776a66f82cbf5685bab7f597a39784e070f16e316",
+                    "d7125e407ddef4f336e680d59ba4e63de289e297875938ebf886d2fc6b512a76",
+                ],
+            ),
+            (
+                Checksum::Sha384,
+                [
+                    "217014f753fd36f813ab9d9db3e3c190bedd6d9916bbc3beb053c83bd611fef1bc33ea6a96b92218d36ebe92013ced23",
+                    "20894c8bd8e211034e8a1bc44d0e2109fe34af12fc129a2b2eb97f8dc810f917161ab41359aae982b8e7cb939037e2ff",
+                ],
+            ),
+            (
+                Checksum::Sha512,
+                [
+                    "16f0d9be9ba046ff011010dd06eae7c941c71cdc84b7f2637f6f06a80450d1537aaeaf54b293350a4ae7956bf4ffc79ebe7a50e5cdc6fd86c3f480447e474300",
+                    "c42d8c0fbe7ef2b224e05fbf95ffa73d092d9954aebeda6a34aca4f8ad92e87be714e038cc93578ad267f4a7c07ffba5391a1977a4e302d06aac602dcc5a9ae2",
+                ],
+            ),
+        ] {
+            let size = want[0].len() / 2;
+            let mut s = AesSalts::new(&key, &iv, size, false);
+            for (i, w) in want.iter().enumerate() {
+                let (chain, salt) = &mut s.send;
+                chain.encrypt(salt);
+                assert_eq!(hex(&digest(kind, &seq(20, 4 + i as u8), salt)).to_lowercase(), *w);
+            }
+        }
     }
 
     #[test]
     fn negotiation_and_traffic_both_ways() {
         let s = Security::default();
         for e in [0, 1, 2, 3, 6, 8, 10, 11, 12, 15, 16, 17] {
-            for c in [0, 1, 3] {
+            for c in [0, 1, 3, 4, 5, 6] {
                 let (second, p) = answer(&s, &server::reply(&hello(&s).unwrap(), e, c)).unwrap();
                 let Some(mut p) = p else {
                     assert_eq!((e, c), (0, 0));

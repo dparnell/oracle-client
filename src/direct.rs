@@ -61,6 +61,10 @@ fn prepare_values(o: &DirectOptions) -> Vec<u32> {
     v
 }
 
+const AL16UTF16: u16 = 2000;
+/// Character sets with ids from here on have characters of several bytes.
+const FIRST_MULTI_BYTE: u16 = 800;
+
 impl Connection {
     /// Starts loading `columns` of `table`. The table stays locked until the transaction ends.
     pub fn direct_load(&self, table: &str, columns: &[&str], o: &DirectOptions) -> Result<DirectLoad> {
@@ -221,9 +225,14 @@ impl DirectLoad {
         if c.ty == SqlType::TimestampLtz {
             self.conn.db_zone()?;
         }
-        let cs = self.conn.charsets();
-        // LOB columns take their contents in place, national text in UTF-16.
+        let mut cs = self.conn.charsets();
+        if c.ty.is_lob() {
+            cs.1 = AL16UTF16;
+        }
+        // LOB columns take their contents in place. National text and, in databases with a multi-byte
+        // character set, all text of LOBs is stored in UTF-16.
         let ty = match &c.ty {
+            SqlType::Clob if cs.0 >= FIRST_MULTI_BYTE => SqlType::NVarchar,
             SqlType::Clob | SqlType::Long => SqlType::Varchar,
             SqlType::NClob => SqlType::NVarchar,
             SqlType::Blob | SqlType::LongRaw => SqlType::Raw,

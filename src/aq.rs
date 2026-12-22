@@ -4,7 +4,7 @@ use std::sync::Arc;
 use crate::connection::Connection;
 use crate::error::{Error, Result};
 use crate::rpc::{msg, op};
-use crate::ttc::codec::{Encoding, Read, Writer};
+use crate::ttc::codec::{Wire, Read, Writer};
 use crate::types::object::{Object, ObjectType};
 use crate::types::Timestamp;
 
@@ -243,6 +243,9 @@ fn write_properties(w: &mut Writer, m: &Message) {
     w.keyword(&[], &m.original_id, 69);
 }
 
+/// Lets the server choose the shard of a queue.
+const ANY_SHARD: u32 = u32::MAX;
+
 fn write_properties_tail(w: &mut Writer, ver: u8) {
     if ver >= 3 {
         w.ub4(1);
@@ -250,6 +253,9 @@ fn write_properties_tail(w: &mut Writer, ver: u8) {
         w.ub4(0).ub4(0);
         if ver >= 4 {
             w.ub4(0);
+        }
+        if ver >= 16 {
+            w.ub4(ANY_SHARD);
         }
     }
 }
@@ -298,13 +304,16 @@ fn read_properties(r: &mut impl Read, ver: u8) -> Result<Message> {
         if ver >= 4 {
             m.buffered = r.ub4()? & 2 != 0;
         }
+        if ver >= 16 {
+            r.ub4()?; // shard
+        }
     }
     Ok(m)
 }
 
 /// Agents travel as three keyword entries each: name, address and protocol.
-fn write_agents(a: &[Agent], enc: Encoding) -> Vec<u8> {
-    let mut w = Writer::with(enc);
+fn write_agents(a: &[Agent], wire: Wire) -> Vec<u8> {
+    let mut w = Writer::with(wire);
     for (i, a) in a.iter().enumerate() {
         let k = i as u16 * 3;
         w.keyword(a.name.as_bytes(), &[], k);
@@ -331,8 +340,8 @@ fn read_agents(r: &mut impl Read, n: u16) -> Result<Vec<Agent>> {
     Ok(v)
 }
 
-fn transformation(t: &Option<String>, enc: Encoding) -> Option<Vec<u8>> {
-    t.as_ref().map(|t| Writer::with(enc).keyword(t.as_bytes(), &[], 196).buf.clone())
+fn transformation(t: &Option<String>, wire: Wire) -> Option<Vec<u8>> {
+    t.as_ref().map(|t| Writer::with(wire).keyword(t.as_bytes(), &[], 196).buf.clone())
 }
 
 /// A queue bound to a connection.
@@ -368,7 +377,7 @@ impl Connection {
         if c.ver >= 4 {
             w.ptr(true);
         }
-        w.raw(&write_agents(agents, w.encoding()));
+        w.raw(&write_agents(agents, w.wire()));
         if c.ver >= 4 {
             w.ub4(0);
         }
@@ -421,12 +430,12 @@ impl Queue {
             .int("aqeflg", o.buffered as i64 * 2);
         b = b.embed("aqempr", p.buf);
         if !m.recipients.is_empty() {
-            b = b.data("aqerec", write_agents(&m.recipients, c.net.encoding)).int("aqerel", m.recipients.len() as i64 * 3);
+            b = b.data("aqerec", write_agents(&m.recipients, c.net.wire)).int("aqerel", m.recipients.len() as i64 * 3);
         }
         if let Some(id) = &o.before {
             b = b.text("aqermi", "aqerml", id).int("aqeseq", 2);
         }
-        if let Some(t) = transformation(&o.transformation, c.net.encoding) {
+        if let Some(t) = transformation(&o.transformation, c.net.wire) {
             b = b.data("aqeex2", t).int("aqee2l", 1);
         }
         b = match (&self.ty, &m.payload) {
@@ -488,7 +497,7 @@ impl Queue {
                 Delivery::Both => 16,
             })
             .text("aqdcnd", "aqdcdl", &txt(&o.condition));
-        if let Some(t) = transformation(&o.transformation, c.net.encoding) {
+        if let Some(t) = transformation(&o.transformation, c.net.wire) {
             b = b.data("aqdext", t).int("aqdexl", 1);
         }
         let mut message = None;
@@ -548,7 +557,7 @@ mod tests {
     fn agents_round_trip() {
         let a = vec![Agent::new("A"), Agent { name: "B".into(), address: "S.Q".into(), protocol: 3 }];
         let mut w = Writer::new();
-        w.raw(&write_agents(&a, Encoding::Universal));
+        w.raw(&write_agents(&a, Wire::default()));
         assert_eq!(read_agents(&mut Slice(&w.buf), 6).unwrap(), a);
     }
 

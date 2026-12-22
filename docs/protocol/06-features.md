@@ -20,7 +20,7 @@ All codes are hexadecimal unless they are call numbers.
 | | | 80000 | the locator field holds several (with 111) |
 
 * Offsets start at 1. For character LOBs, offsets and amounts are UTF-16 code units, whatever the character set.
-* Read and write move contents in LOBD messages: `0E`, then a CLR with chunks of up to 252 bytes, not 64. A write puts the message after the arguments.
+* Read and write move contents in LOBD messages: `0E`, then a CLR with chunks of up to 252 bytes, not 64, or [big chunks](03-ttc.md#big-chunks). A write puts the message after the arguments.
 * The reply has the locator (as many bytes as were sent), then what was asked for: ub2 character set, sb1 flag, ub8 amount.
   With two LOBs the *source* comes first, in the call and in the reply.
 * Create temporary: a 40-byte locator with byte 1 = 84 (decimal), source offset = form, destination offset = type (112, 113),
@@ -73,7 +73,8 @@ choice, timeout and filters. A query is added by executing it with the registrat
 
 The registration is a structure: ub4 namespace; ub4 length and CLR for the name and for the context; ub4 payload type, ub4 options, ub4 0,
 ub4 timeout, ub2 0, ub4 change filter, ub4 transaction lag, ub4 registration (all from version 4); ub1 grouping, ub4 value, ub1 type,
-DALC start, sb4 repetitions, ub8 registration (version 5). Reply: ub4 n; n × ub2; n × ub4 registration; ub4 n; n × ub8 registration.
+DALC start, sb4 repetitions, ub8 registration (version 5). Reply: ub4 n; n × ub2; n × ub4 registration; ub4 n; n × (ub8 registration and, from version 7 on, sb4 length and CLR
+name). Version 7 adds two lists, ub4 n and n × DALC: names of the instance and the group.
 
 The server connects to the client. **The client plays the server's part**: it answers CONNECT with ACCEPT and the
 security negotiation with "no services", and then only reads. All integers are fixed-size, big-endian; an *item* is ub1 type, ub4 length, data.
@@ -110,7 +111,8 @@ flags  :  10 the header has a length, 08 first piece of the row, 04 last piece, 
 ```
 
 A piece has at most 255 columns and 65520 bytes. If a LOB column is among those loaded, flag `10` must be off and the
-length is left out; the server fails with ORA-00600 otherwise. LOB values are sent like any other column.
+length is left out; the server fails with ORA-00600 otherwise. LOB values are sent like any other column. In a database with a multi-byte character set,
+such as AL32UTF8, the contents of CLOBs have to be UTF-16, big-endian: this is how they are stored.
 
 **Finish (130)** operations: finish, abort, save. The load belongs to the transaction and needs a commit.
 
@@ -118,6 +120,10 @@ length is left out; the server fails with ORA-00600 otherwise. LOB values are se
 
 The piggybacks take effect with the next call; an empty ping (147) sends them right away. A connection to
 `(SERVER=POOLED)` gets a server process with its first call. 163 gives it back; the server drops cursors and session state then.
+
+## Document collections (SODA)
+
+There is no protocol for them. The original client calls the PL/SQL package `DBMS_SODA` and the SQL functions for JSON, and so does this one.
 
 ## Startup and shutdown (calls 48, 49, 138)
 

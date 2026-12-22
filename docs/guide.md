@@ -7,7 +7,8 @@ All examples assume `use oraclient::*;` and a function that returns `oraclient::
 5. [LOBs](#lobs) · 6. [Objects](#objects) · 7. [Transactions](#transactions) · 8. [Errors](#errors) ·
 9. [Sessions and cancelling](#sessions-and-cancelling) · 10. [Pool](#pool) · 11. [Failover](#failover) ·
 12. [Queues](#queues) · 13. [Change notification](#change-notification) · 14. [Direct path load](#direct-path-load) ·
-15. [Describing](#describing) · 16. [Formatting](#formatting-and-arithmetic) · 17. [Administration](#administration)
+15. [Describing](#describing) · 16. [Formatting](#formatting-and-arithmetic) · 17. [Administration](#administration) ·
+18. [JSON](#json) · 19. [Document collections](#document-collections-soda)
 
 ## Connecting
 
@@ -19,22 +20,50 @@ let conn = Connection::connect("scott", "tiger", "dbhost:1521/orcl")?;
 let mut cfg = Config::new("scott", "tiger", "ORCL");   // an alias in tnsnames.ora
 cfg.tns_admin = Some("C:/oracle/network/admin".into()); // otherwise TNS_ADMIN, ORACLE_HOME
 cfg.connect_timeout = Some(Duration::from_secs(10));
-cfg.call_timeout = Some(Duration::from_secs(60));       // the connection is lost when it passes
+cfg.call_timeout = Some(Duration::from_secs(60));       // ORA-03156 when it passes; the session survives
 let conn = cfg.connect()?;
 # Ok(()) }
 ```
 
-The connect string is `[//]host[:port]/service[:server][/instance]`, a complete `(DESCRIPTION=…)`, or an alias.
+The connect string is an [Easy Connect](#easy-connect) string, a complete `(DESCRIPTION=…)`, or an alias.
 `Config` also takes the environment variables `NLS_LANG` (language and territory), `ORA_SDTZ` and `ORA_EDITION` into account.
 
 | purpose | how |
 |---|---|
-| administrators | `cfg.privilege(Privilege::Sysdba)` |
+| administrators | `cfg.privilege(Privilege::Sysdba)`, `Sysoper`, `Sysasm`, `Sysbackup`, `Sysdg`, `Syskm`, `Sysrac` |
 | proxy users | user `proxy[client]`, `cfg.roles` |
 | changing an expired password | `cfg.new_password` |
 | server side pooling (DRCP) | `(SERVER=POOLED)` or `host/service:pooled`, `cfg.connection_class`, `cfg.purity` |
 
 Dropping the last clone of a connection rolls back and logs off. `Connection` may be shared between threads; calls wait for each other.
+
+### Easy Connect
+
+`[tcp|tcps:][//]host[,host…][:port][,…][/service[:server][/instance]][?parameter=value&…]`
+
+```text
+dbhost/orcl
+tcps://db1,db2:2484/sales?connect_timeout=10&retry_count=3&ssl_server_cert_dn="CN=db"
+primary:1521;standby:1521/sales?transport_connect_timeout=2&expire_time=5
+```
+
+Hosts separated by commas are alternatives of one address list; a semicolon starts another list, tried when the first one has failed. Parameters are those of a
+descriptor:
+
+| parameter | |
+|---|---|
+| `connect_timeout`, `transport_connect_timeout` | seconds, or with a unit such as `500ms`, for logging on and for reaching the host |
+| `retry_count`, `retry_delay`, `load_balance`, `failover` | trying again |
+| `expire_time` | minutes without traffic after which the system checks that the server is still there |
+| `sdu`, `recv_buf_size`, `send_buf_size` | sizes in bytes |
+| `https_proxy`, `https_proxy_port` | way through a proxy |
+| `wallet_location`, `ssl_server_dn_match`, `ssl_server_cert_dn` | TLS |
+| `encryption_client`, `encryption_types_client`, `crypto_checksum_client`, `crypto_checksum_types_client` | native encryption |
+| `pool_connection_class`, `pool_purity` | DRCP |
+| `connection_id_prefix` | start of `conn.connection_id()`, which also appears in the server's network traces |
+
+The descriptor's settings come first. For timeouts `sqlnet.ora` is next and `Config` last; for encryption `Config::security` replaces what `sqlnet.ora` says. Only the
+connection class and purity in `Config` win over the descriptor.
 
 ### Encoding of integers
 
@@ -70,10 +99,27 @@ cfg.tls.ca_file = Some("server-ca.pem".into());
 # Ok(()) }
 ```
 
+The directory of a wallet with `ewallet.pem` or `ewallet.p12` can be named with `WALLET_LOCATION`; for the latter set `cfg.tls.wallet_password`. Auto-login
+wallets (`cwallet.sso`) cannot be read.
+
 Without `cfg.security` the settings in `sqlnet.ora` apply: `SQLNET.ENCRYPTION_CLIENT`, `SQLNET.ENCRYPTION_TYPES_CLIENT`,
 `SQLNET.CRYPTO_CHECKSUM_CLIENT`, `SQLNET.CRYPTO_CHECKSUM_TYPES_CLIENT`. By default the client accepts what the server asks for,
 **which means no encryption with most servers**. Native encryption does not authenticate the server; use TLS against active attackers. RC4, DES and MD5 are
-only there for old servers.
+only there for old servers. Since 12c the server also has the checksums SHA256, SHA384 and SHA512.
+
+**Access tokens** replace the password if the server trusts an identity service. They are only sent over TCPS:
+
+```rust,no_run
+# use oraclient::*;
+# fn main() -> Result<()> {
+let mut cfg = Config::new("", "", "tcps://dbhost:2484/orcl");
+cfg.token = Some(AccessToken::bearer(std::fs::read_to_string("token")?));
+// or, for tokens bound to a key: AccessToken::with_proof(token, |bytes| sign_with_rsa_sha256(bytes))
+let conn = cfg.connect()?;
+# Ok(()) }
+```
+
+This could not be tried with a real server, see [protocol/07-status.md](protocol/07-status.md).
 
 ## Statements
 
@@ -109,6 +155,8 @@ for e in &r.errors {
 # Ok(()) }
 ```
 
+With `row_counts(true)` the result also has `row_counts`, the number of rows of each iteration (12.1).
+
 **RETURNING** gives a list, since a statement can change many rows:
 
 ```rust,no_run
@@ -121,6 +169,8 @@ let ids: Vec<i32> = r.out_all("ids")?;
 
 **Large results** are fetched in batches of `Config::fetch_size` or `Statement::fetch_size` rows while you iterate. A `Statement` can
 be executed again and again. The connection also keeps the cursors of the last `Config::statement_cache` statements.
+
+`sql_id()` of an executed statement is its key in `V$SQL` (12.2).
 
 **Scrolling:** `conn.prepare(sql).query_scroll(&())?` returns rows in any order with `fetch(Scroll::Last)`, `Absolute(n)`, `Relative(n)`, ….
 
@@ -138,6 +188,8 @@ be executed again and again. The connection also keeps the cursors of the last `
 | CLOB, NCLOB, BLOB, BFILE | `Lob`; the whole contents as `String` or `Vec<u8>` |
 | objects, collections | `Object` |
 | cursor | `Cursor` |
+| BOOLEAN (PL/SQL, 12.1) | `bool` |
+| JSON, or text with JSON | [`Json`](#json) |
 | XMLTYPE | `String` |
 | anything | `Value` |
 
@@ -164,6 +216,18 @@ for row in r.out::<Cursor>(0)?.rows() {
 ```
 
 Give OUT strings a size with `Bind::out_sized(SqlType::Varchar, 4000)`. Index-by tables are `Bind::array(type, items, maximum)` and `out_all`.
+From 12.1 on `SqlType::Boolean` passes BOOLEAN parameters, and a block can return result sets without a parameter, using `DBMS_SQL.RETURN_RESULT`:
+
+```rust,no_run
+# use oraclient::*;
+# fn main() -> Result<()> { let conn = Connection::connect("", "", "")?;
+let r = conn.execute("begin report.all_tables(verbose => :v); end;", &[&Bind::typed(true, SqlType::Boolean)])?;
+for cursor in &r.results {
+    println!("{} rows", cursor.rows().count());
+}
+# Ok(()) }
+```
+
 `CREATE PROCEDURE` with errors succeeds, as in SQL*Plus: check `compiled_with_errors` and `USER_ERRORS`.
 
 ## LOBs
@@ -248,7 +312,12 @@ match conn.execute("insert into t values (1)", &()) {
 
 `set_client_info`, `set_current_schema` and `set_app_context` cost no extra round trip where possible. `interrupt()` cancels the call that another thread is
 waiting for; it fails with ORA-01013 and the session remains usable. If the network does not carry TCP urgent data, set `Config::disable_oob`; then,
-and with TLS, a call that is merely waiting in the server is only cancelled when it continues.
+and with TLS, a call that is merely waiting in the server is only cancelled when it continues. Some servers do not support urgent data at all.
+
+`Config::call_timeout` or `set_call_timeout` limit every call. When the time is up the call is cancelled and fails with ORA-03156; the session remains usable, unless
+the server does not react either.
+
+`ClientInfo::operation` names a database operation, which groups statements in `V$SQL_MONITOR` (12.1).
 
 ## Pool
 
@@ -365,3 +434,41 @@ The format models work as in `TO_CHAR` and `TO_DATE`, with English names. `Numbe
 
 `admin::Shutdown`, `Connection::shutdown_database` and `Config::startup` stop and start an instance. These were never tried on a real server;
 see [protocol/07-status.md](protocol/07-status.md).
+
+## JSON
+
+```rust
+# use oraclient::*;
+# fn main() -> Result<()> {
+let v: Json = r#"{"name": "Ada", "tags": ["x", 1.5]}"#.parse()?;
+assert_eq!(v["tags"][1].as_f64(), Some(1.5));
+let w = Json::object([("id", Json::from(7)), ("list", Json::from(vec![1, 2]))]);
+assert_eq!(w.to_string(), r#"{"id":7,"list":[1,2]}"#);
+# Ok(()) }
+```
+
+A `Json` can be a parameter, and `row.get::<Json>(…)` reads columns. With a 21c server it travels in the type JSON, which also knows dates, intervals and
+binary data. Older servers get text, for VARCHAR2 and CLOB columns; use `Bind::typed(v, SqlType::Blob)` for BLOB columns. If the database character set is
+not Unicode, characters outside ASCII are sent as `\u…` so that none is lost. `Column::is_json` tells whether a column is known to hold JSON.
+
+## Document collections (SODA)
+
+Needs Oracle 18c and the role `SODA_APP`.
+
+```rust,no_run
+# use oraclient::*;
+# fn main() -> Result<()> { let conn = Connection::connect("", "", "")?;
+let people = conn.soda().create_collection("people", None)?;       // or opens it
+let ada = people.insert(&Json::object([("name", "Ada")]).into())?;
+println!("{}", ada.key);
+for d in people.find().filter(&r#"{"name": {"$startsWith": "A"}}"#.parse()?).limit(10).documents()? {
+    println!("{} {}", d.key, d.json()?);
+}
+people.find().key(&ada.key).version(&ada.version).replace(&Json::object([("name", "Ada L.")]).into())?;
+people.find().key(&ada.key).remove()?;
+conn.commit()?;
+# Ok(()) }
+```
+
+`insert_many` saves round trips. `replace` with a `version` returns `false` if somebody else has changed the document. Creating and dropping collections commits. There are also
+`count`, `create_index`, `data_guide` and `collection_names`; collections with a media type column take other contents with `Document::media`.

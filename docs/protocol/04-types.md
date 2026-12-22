@@ -17,7 +17,9 @@ Unless noted, a value is a CLR and null is `00` or `FF`.
 | 112, 113, 114 | CLOB, BLOB, BFILE | locator |
 | 180, 181, 231 | TIMESTAMP, WITH TIME ZONE, WITH LOCAL TIME ZONE | 7 or 11, 13, 7 or 11 bytes |
 | 182, 183 | INTERVAL YEAR TO MONTH, DAY TO SECOND | 5, 11 bytes |
+| 119 | JSON (21c) | see [JSON](#json) |
 | 208 | UROWID | |
+| 252 | BOOLEAN | in PL/SQL from version 7 on: `01 01` true, `00` false. A null is sent as `FD 01`; in a reply only the indicator −1 tells |
 
 An empty string and null are the same thing.
 
@@ -50,6 +52,49 @@ the locator as a CLR. BFILEs are never prefetched. As a bind, a DALC.
 
 Locator bytes: `[4] & 40` or `[7] & 01`: temporary. `[6] & 80`: contents are UTF-16, little-endian if `[7] & 40`. All
 other bytes should be left to the server. **After every operation the server returns the locator; use the new one.**
+
+## JSON
+
+*Not verified with a server*, as the type needs 21c. The layout is that of the 21.9 JDBC driver; the image format was checked in both directions against
+that driver's encoder and decoder.
+
+In a row: ub4 length of the locator, 0 for null; ub8 size; ub4 chunk; the image as a CLR; the locator as a CLR. The client asks for this with LOB prefetch
+of 32 MB. As a bind: a DALC with a 40-byte locator, then the image as a CLR. The locator is
+`00 26 00 04 61 08 00 00 00 01`, the length of the image in eight bytes, big-endian, and zeros.
+
+**Image** (OSON), all numbers big-endian:
+
+```text
+FF 4A 5A 01   ub2 flags
+number of names (ub1, ub2, ub4)   size of the name area (ub2, ub4)   size of the tree (ub2, ub4)   ub2 number of tiny nodes
+hash of each name (ub1, ub2, ub4)   offset of each name (ub2, ub4)   name area: ub1 length and text each   tree
+```
+
+| flag | | flag | |
+|---|---|---|---|
+| 1 | offsets count from the start of their container | `200` | hashes are ub2; neither: ub4 |
+| 8 | number of names is ub4 | `400` | number of names is ub2; neither: ub1 |
+| `10` | a single scalar: only the tree's size and the tree follow | `800` | name area is larger than 64 KB: ub4 |
+| `100` | hashes are ub1 | `1000` | tree is larger than 64 KB: ub4 |
+
+Names are numbered from 1 and sorted by the lowest byte of their FNV-1a hash, then length, then bytes. A server finds a member by binary search, so the
+order matters. The root is at the start of the tree. The first byte of a node:
+
+| byte | value | byte | value |
+|---|---|---|---|
+| `00`–`1F` | text of that length | `39` | TIMESTAMP, 11 bytes |
+| `33`, `37`, `38` | text, length ub1, ub2, ub4 | `3C`, `7D` | DATE, TIMESTAMP(0), 7 bytes |
+| `30`, `31`, `32` | null, true, false | `7C` | TIMESTAMP WITH TIME ZONE |
+| `20`–`2F`, `60`–`6F` | NUMBER of (low half + 1) bytes | `3D`, `3E` | intervals |
+| `40`–`5F` | NUMBER of (low half) bytes | `36`, `7F` | BINARY_DOUBLE, BINARY_FLOAT |
+| `34`, `74` | NUMBER, length ub1 | `3A`, `3B`, `7E` | bytes, length ub2, ub4, ub1 |
+| `80`… | object | `C0`… | array |
+
+Containers: bits `18` give the width of the number of children (0: ub1, 8: ub2, `10`: ub4), bit `20` ub4 offsets instead of ub2, bit 4 "names are not sorted".
+Then follow the number of children, for objects the number of each name (as wide as needed for the number of names), and an offset for each child. With `18` an
+object has no number and names of its own but the offset of an object that has the same.
+
+Servers before 21c store JSON as text in VARCHAR2, CLOB or BLOB columns.
 
 ## Objects
 

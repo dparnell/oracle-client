@@ -26,6 +26,7 @@ pub mod msg {
     pub const FLUSH_OUT: u8 = 19;
     pub const BIT_VECTOR: u8 = 21;
     pub const SERVER_PIGGYBACK: u8 = 23;
+    pub const IMPLICIT_RESULTS: u8 = 27;
 }
 
 /// TTC function codes used outside the schema tables or needed by name.
@@ -95,6 +96,20 @@ pub mod mode {
     pub const PRELIM: u32 = 0x80;
     pub const WITH_PASSWORD: u32 = 0x100;
     pub const SYSASM: u32 = 0x40_0000;
+    pub const SYSBACKUP: u32 = 0x100_0000;
+    pub const SYSDG: u32 = 0x200_0000;
+    pub const SYSKM: u32 = 0x400_0000;
+    pub const SYSRAC: u32 = 0x800_0000;
+    /// The session is authenticated by a token instead of a password.
+    pub const TOKEN: u32 = 0x2000_0000;
+}
+
+/// Access token in the form that the server gets.
+#[derive(Clone)]
+pub struct Token {
+    pub text: String,
+    /// What was signed, and the signature in base64.
+    pub proof: Option<(String, String)>,
 }
 
 /// Everything needed to authenticate one session.
@@ -102,6 +117,7 @@ pub mod mode {
 pub struct Logon {
     pub user: String,
     pub password: String,
+    pub token: Option<Token>,
     pub new_password: Option<String>,
     pub proxy_client: Option<String>,
     pub mode: u32,
@@ -124,6 +140,8 @@ pub struct ClientInfo {
     pub module: Option<String>,
     pub action: Option<String>,
     pub info: Option<String>,
+    /// Database operation for `V$SQL_MONITOR` (since 12.1).
+    pub operation: Option<String>,
 }
 
 pub struct Core {
@@ -136,6 +154,8 @@ pub struct Core {
     /// Shared secret from the logon, protecting later password changes.
     key: Vec<u8>,
     pub user: String,
+    /// Logical transaction id announced last, for Transaction Guard.
+    pub ltxid: Vec<u8>,
     pub closed_cursors: Vec<u32>,
     pub client_info: Option<ClientInfo>,
     /// Pre-encoded piggyback bodies: `(function, body)`.
@@ -164,7 +184,7 @@ impl Core {
         let caps = caps::read_protocol(&mut net)?;
         net.send(&caps::datatype_request(&caps, enc))?;
         expect(&mut net, msg::DATATYPES)?;
-        net.encoding = caps::read_datatypes(&mut net, &caps)?;
+        net.wire = caps::read_datatypes(&mut net, &caps)?;
         Ok(Core {
             ver: caps.field_version(),
             net,
@@ -173,6 +193,7 @@ impl Core {
             props: HashMap::new(),
             key: vec![],
             user: String::new(),
+            ltxid: vec![],
             closed_cursors: vec![],
             client_info: None,
             piggybacks: vec![],
@@ -187,11 +208,11 @@ impl Core {
         self.dead || self.net.is_closed()
     }
     pub fn builder(&self, op: u8) -> Result<CallBuilder> {
-        CallBuilder::new(op, self.ver, self.net.encoding)
+        CallBuilder::new(op, self.ver, self.net.wire)
     }
     /// A buffer for this connection's encoding.
     pub fn writer(&self) -> Writer {
-        Writer::with(self.net.encoding)
+        Writer::with(self.net.wire)
     }
 
     fn header(&mut self, w: &mut Writer, kind: u8, op: u8) {
@@ -210,8 +231,8 @@ impl Core {
             self.header(w, msg::PIGGYBACK, op::CLIENT_INFO);
             let mut b = self.builder(op::CLIENT_INFO)?;
             let mut flags = 0;
-            for (v, p, l, bit) in [(&i.identifier, "cidcid", "cidcidl", 1), (&i.module, "cidmod", "cidmodl", 8), (&i.action, "cidact", "cidactl", 16), (&i.info, "cidcin", "cidcinl", 256)] {
-                if let Some(v) = v {
+            for (v, p, l, bit) in [(&i.identifier, "cidcid", "cidcidl", 1), (&i.module, "cidmod", "cidmodl", 8), (&i.action, "cidact", "cidactl", 16), (&i.info, "cidcin", "cidcinl", 256), (&i.operation, "ciddbop", "ciddbopl", 512)] {
+                if let (Some(v), true) = (v, bit != 512 || self.ver >= 7) {
                     flags |= bit;
                     // An empty value clears the attribute: pointer present, length zero, no data.
                     b = if v.is_empty() { b.data(p, vec![]) } else { b.text(p, l, v.as_bytes()) };
@@ -253,6 +274,14 @@ impl Core {
 
     /// Processes messages up to the end of the call.
     pub fn receive(&mut self, h: Handler) -> Result<End> {
+        let mut end = self.receive_reply(h)?;
+        if self.net.timed_out() && end.code != 0 && !self.is_dead() {
+            end = End { code: 3156, message: "ORA-03156: OCI call timed out".into(), ..end };
+        }
+        Ok(end)
+    }
+
+    fn receive_reply(&mut self, h: Handler) -> Result<End> {
         let in_transaction = self.in_transaction;
         loop {
             match self.message(h) {
@@ -262,8 +291,17 @@ impl Core {
                         self.in_transaction = in_transaction;
                         self.dead = true;
                         self.net.close();
+                        return Ok(end);
                     }
-                    return Ok(end);
+                    match self.net.end_call() {
+                        Ok(false) => return Ok(end),
+                        Ok(true) => {}
+                        Err(e) => {
+                            self.dead = true;
+                            self.net.close();
+                            return Err(e);
+                        }
+                    }
                 }
                 // The remainder of the interrupted reply is gone; the error message follows.
                 Ok(None) | Err(Error::Break) => {}
@@ -375,6 +413,34 @@ impl Core {
                 r.ub4()?;
                 self.session_properties(&kv);
             }
+            7 => {
+                // The next transaction's id.
+                let id = r.dalc()?;
+                self.ltxid = id;
+            }
+            8 => {
+                // Replay context of Application Continuity, which is not used.
+                r.ub2()?;
+                r.u8()?;
+                r.ub4()?;
+                r.ub4()?;
+                r.u8()?;
+                r.dalc()?;
+            }
+            10 => {
+                // Session state signatures.
+                r.ub2()?;
+                r.u8()?;
+                for _ in 0..3 {
+                    r.ub8()?;
+                }
+            }
+            11 => {
+                // Sharding key.
+                r.ub2()?;
+                r.u8()?;
+                r.dalc()?;
+            }
             k => return Err(Error::proto(format!("unknown server piggyback {k}"))),
         }
         Ok(())
@@ -413,11 +479,17 @@ impl Core {
     pub fn logon(&mut self, l: &Logon) -> Result<()> {
         let pid = std::process::id().to_string();
         let id = |v: &'static str, s: &str| (v, s.as_bytes().to_vec(), 0);
-        let mut ident = vec![id("AUTH_TERMINAL", &l.terminal), id("AUTH_PROGRAM_NM", &l.program), id("AUTH_MACHINE", &l.machine), id("AUTH_PID", &pid), id("AUTH_SID", &l.os_user)];
+        let ident = vec![id("AUTH_TERMINAL", &l.terminal), id("AUTH_PROGRAM_NM", &l.program), id("AUTH_MACHINE", &l.machine), id("AUTH_PID", &pid), id("AUTH_SID", &l.os_user)];
         let mode = l.mode | mode::LOGON;
-        let borrow = |v: &[(&'static str, Vec<u8>, u32)]| -> Vec<(&'static str, Vec<u8>, u32)> { v.to_vec() };
-        let first = borrow(&ident);
-        let refs: Vec<_> = first.iter().map(|(k, v, f)| (*k, v.as_slice(), *f)).collect();
+        if let Some(t) = &l.token {
+            let mut kv: Vec<(&'static str, Vec<u8>, u32)> = vec![("AUTH_TOKEN", t.text.clone().into_bytes(), 0)];
+            if let Some((header, signature)) = &t.proof {
+                kv.push(("AUTH_HEADER", header.clone().into_bytes(), 0));
+                kv.push(("AUTH_SIGNATURE", signature.clone().into_bytes(), 0));
+            }
+            return self.authenticate(l, mode | mode::TOKEN, kv, ident, None);
+        }
+        let refs: Vec<_> = ident.iter().map(|(k, v, f)| (*k, v.as_slice(), *f)).collect();
         let r = self.auth_call(op::SESSION_KEY, &l.user, mode, &refs)?;
         let get = |k: &str| r.get(k).map(|v| v.0.clone()).unwrap_or_default();
         let num = |k: &str| String::from_utf8_lossy(&get(k)).parse().unwrap_or(0);
@@ -434,7 +506,7 @@ impl Core {
         }
         let a = auth::respond(&ch, &l.user, &l.password)?;
         let mut mode = mode | mode::WITH_PASSWORD;
-        let mut kv: Vec<(&str, Vec<u8>, u32)> = vec![("AUTH_SESSKEY", a.session_key.into_bytes(), 1), ("AUTH_PASSWORD", a.password.into_bytes(), 0)];
+        let mut kv: Vec<(&'static str, Vec<u8>, u32)> = vec![("AUTH_SESSKEY", a.session_key.into_bytes(), 1), ("AUTH_PASSWORD", a.password.into_bytes(), 0)];
         if let Some(s) = a.speedy_key {
             kv.push(("AUTH_PBKDF2_SPEEDY_KEY", s.into_bytes(), 0));
         }
@@ -442,6 +514,11 @@ impl Core {
             mode |= mode::CHANGE_PASSWORD;
             kv.push(("AUTH_NEWPASSWORD", auth::encrypt_password(&a.key, p)?.into_bytes(), 0));
         }
+        self.authenticate(l, mode, kv, ident, Some(a.key))
+    }
+
+    /// Sends the credentials together with the settings of the new session.
+    fn authenticate(&mut self, l: &Logon, mode: u32, mut kv: Vec<(&'static str, Vec<u8>, u32)>, mut ident: Vec<(&'static str, Vec<u8>, u32)>, key: Option<Vec<u8>>) -> Result<()> {
         if let Some(c) = &l.proxy_client {
             kv.push(("PROXY_CLIENT_NAME", c.clone().into_bytes(), 0));
         }
@@ -466,21 +543,24 @@ impl Core {
         kv.push(("SESSION_CLIENT_VERSION", 0x0b20_0400u32.to_string().into_bytes(), 0));
         let refs: Vec<_> = kv.iter().map(|(k, v, f)| (*k, v.as_slice(), *f)).collect();
         let r = self.auth_call(op::AUTH, &l.user, mode, &refs)?;
-        if let Some(proof) = r.get("AUTH_SVR_RESPONSE") {
-            if !auth::verify_server(&a.key, &proof.0)? {
+        if let (Some(proof), Some(key)) = (r.get("AUTH_SVR_RESPONSE"), &key) {
+            if !auth::verify_server(key, &proof.0)? {
                 self.dead = true;
                 self.net.close();
                 return Err(Error::proto("the server failed to prove knowledge of the password"));
             }
         }
         self.props = r.into_iter().map(|(k, v)| (k, String::from_utf8_lossy(&v.0).trim_end_matches('\0').to_string())).collect();
-        self.key = a.key;
+        self.key = key.unwrap_or_default();
         self.user = l.user.clone();
         Ok(())
     }
 
     /// Changes the password of the logged-on user (or `user`).
     pub fn change_password(&mut self, user: &str, old: &str, new: &str) -> Result<()> {
+        if self.key.is_empty() {
+            return Err(Error::Usage("a session that was authenticated by a token cannot change passwords".into()));
+        }
         let old = auth::encrypt_password(&self.key, old)?;
         let new = auth::encrypt_password(&self.key, new)?;
         let kv = [("AUTH_PASSWORD", old.as_bytes(), 0), ("AUTH_NEWPASSWORD", new.as_bytes(), 0)];
@@ -547,6 +627,15 @@ fn read_error(r: &mut impl Read, ver: u8) -> Result<End> {
         e.batch.push(BatchError { row: rows.get(i).copied().unwrap_or(0), code, message: texts.get(i).cloned().unwrap_or_default() });
     }
     e.batch.sort_by_key(|b| b.row);
+    if ver >= 7 {
+        // Both numbers again, without the limits of the first ones.
+        e.code = r.ub4()?;
+        e.rows = r.ub8()?;
+    }
+    if ver >= 14 {
+        r.ub4()?; // SQL type
+        r.ub4()?; // checksum
+    }
     if e.code != 0 {
         e.message = String::from_utf8_lossy(&r.clr()?).into_owned();
     }
@@ -565,19 +654,24 @@ fn batch_array(r: &mut impl Read, wide: bool) -> Result<Vec<u32>> {
     if r.encoding() == Encoding::Native {
         // The array is one byte string.
         let b = r.clr()?;
-        let mut b = Encoded(Slice(&b), Encoding::Native);
+        let mut b = Encoded(Slice(&b), Encoding::Native.into());
         return (0..n).map(|_| number(&mut b, wide)).collect();
     }
     let chunked = r.u8()? == 0xfe;
     let mut v = Vec::new();
     for _ in 0..n {
         if chunked {
-            r.u8()?; // length of the encoded number
+            // Length of the encoded number.
+            if r.wire().big_chunks {
+                r.ub4()?;
+            } else {
+                r.u8()?;
+            }
         }
         v.push(number(r, wide)?);
     }
     if chunked {
-        r.u8()?;
+        r.u8()?; // end mark, also as UB4
     }
     Ok(v)
 }
@@ -601,7 +695,7 @@ mod tests {
             }
             w.ub4(2).u8(0x16).keyword(b"ORA-00001: b\n", &[], 0).keyword(b"ORA-00001: a\n", &[], 0);
             w.clr(b"ORA-24381: error(s) in array DML\n");
-            let mut r = Encoded(Slice(&w.buf), enc);
+            let mut r = Encoded(Slice(&w.buf), enc.into());
             let e = read_error(&mut r, 6).unwrap();
             assert_eq!((e.code, e.rows, e.cursor, e.rowid.row), (24381, 2, 5, 4));
             let got: Vec<_> = e.batch.iter().map(|b| (b.row, b.code, b.message.as_str())).collect();

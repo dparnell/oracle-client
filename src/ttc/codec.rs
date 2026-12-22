@@ -6,8 +6,10 @@
 //! Byte strings use CLR ("chunked length raw") or DALC (integer length followed by CLR).
 use crate::error::{Error, Result};
 
-/// Longest value written as a single CLR chunk.
+/// Longest value written as a single CLR chunk, and longest chunk of the old format.
 const CLR_SHORT: usize = 64;
+/// Longest chunk where chunks have a UB4 length.
+const CLR_CHUNK: usize = 32767;
 
 /// Representation of integers and pointers, agreed for each connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -20,6 +22,20 @@ pub enum Encoding {
     Native,
 }
 
+/// How a connection writes values: agreed during the datatype negotiation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Wire {
+    pub encoding: Encoding,
+    /// Chunks of long byte strings have a UB4 instead of a one-byte length (since 12.1).
+    pub big_chunks: bool,
+}
+
+impl From<Encoding> for Wire {
+    fn from(encoding: Encoding) -> Wire {
+        Wire { encoding, big_chunks: false }
+    }
+}
+
 /// A pointer that is not null, in native form.
 const NATIVE_PTR: [u8; 8] = [0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff];
 
@@ -27,7 +43,7 @@ const NATIVE_PTR: [u8; 8] = [0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff];
 #[derive(Default, Debug, Clone)]
 pub struct Writer {
     pub buf: Vec<u8>,
-    enc: Encoding,
+    wire: Wire,
 }
 
 impl Writer {
@@ -35,24 +51,24 @@ impl Writer {
     pub fn new() -> Self {
         Self::default()
     }
-    pub fn with(enc: Encoding) -> Self {
-        Writer { buf: vec![], enc }
+    pub fn with(wire: impl Into<Wire>) -> Self {
+        Writer { buf: vec![], wire: wire.into() }
     }
-    pub fn encoding(&self) -> Encoding {
-        self.enc
+    pub fn wire(&self) -> Wire {
+        self.wire
     }
     pub fn sb1(&mut self, v: i8) -> &mut Self {
-        if self.enc == Encoding::Native { self.u8(v as u8) } else { self.sint(v as i64) }
+        if self.wire.encoding == Encoding::Native { self.u8(v as u8) } else { self.sint(v as i64) }
     }
     pub fn ub2(&mut self, v: u16) -> &mut Self {
-        if self.enc == Encoding::Native { self.u16le(v) } else { self.uint(v as u64) }
+        if self.wire.encoding == Encoding::Native { self.u16le(v) } else { self.uint(v as u64) }
     }
     pub fn ub4(&mut self, v: u32) -> &mut Self {
-        if self.enc == Encoding::Native { self.raw(&v.to_le_bytes()) } else { self.uint(v as u64) }
+        if self.wire.encoding == Encoding::Native { self.raw(&v.to_le_bytes()) } else { self.uint(v as u64) }
     }
     /// SB4 and SWORD.
     pub fn sb4(&mut self, v: i32) -> &mut Self {
-        if self.enc == Encoding::Native { self.raw(&v.to_le_bytes()) } else { self.sint(v as i64) }
+        if self.wire.encoding == Encoding::Native { self.raw(&v.to_le_bytes()) } else { self.sint(v as i64) }
     }
     /// UB8 and SB8 have no native form.
     pub fn ub8(&mut self, v: u64) -> &mut Self {
@@ -90,7 +106,7 @@ impl Writer {
     }
     /// Pointer: only whether it is null matters.
     pub fn ptr(&mut self, present: bool) -> &mut Self {
-        match (self.enc, present) {
+        match (self.wire.encoding, present) {
             (Encoding::Universal, p) => self.u8(p as u8),
             (Encoding::Native, true) => self.raw(&NATIVE_PTR),
             (Encoding::Native, false) => self.raw(&[0; 8]),
@@ -100,6 +116,12 @@ impl Writer {
     pub fn clr(&mut self, v: &[u8]) -> &mut Self {
         if v.len() <= CLR_SHORT {
             self.u8(v.len() as u8).raw(v);
+        } else if self.wire.big_chunks {
+            self.u8(0xfe);
+            for c in v.chunks(CLR_CHUNK) {
+                self.ub4(c.len() as u32).raw(c);
+            }
+            self.ub4(0);
         } else {
             self.u8(0xfe);
             for c in v.chunks(CLR_SHORT) {
@@ -132,8 +154,11 @@ pub trait Read {
     /// Reads exactly `out.len()` bytes.
     fn fill(&mut self, out: &mut [u8]) -> Result<()>;
 
+    fn wire(&self) -> Wire {
+        Wire::default()
+    }
     fn encoding(&self) -> Encoding {
-        Encoding::Universal
+        self.wire().encoding
     }
 
     fn u8(&mut self) -> Result<u8> {
@@ -204,9 +229,12 @@ pub trait Read {
             0xfe => {
                 let mut out = Vec::new();
                 loop {
-                    let n = self.u8()? as usize;
+                    let n = if self.wire().big_chunks { self.ub4()? as usize } else { self.u8()? as usize };
                     if n == 0 {
                         return Ok(Some(out));
+                    }
+                    if n > 1 << 30 {
+                        return Err(Error::proto(format!("implausible chunk length {n}")));
                     }
                     let at = out.len();
                     out.resize(at + n, 0);
@@ -263,13 +291,13 @@ impl Read for Slice<'_> {
 }
 
 /// Reads another source with the given encoding.
-pub struct Encoded<R>(pub R, pub Encoding);
+pub struct Encoded<R>(pub R, pub Wire);
 
 impl<R: Read> Read for Encoded<R> {
     fn fill(&mut self, out: &mut [u8]) -> Result<()> {
         self.0.fill(out)
     }
-    fn encoding(&self) -> Encoding {
+    fn wire(&self) -> Wire {
         self.1
     }
 }
@@ -302,7 +330,7 @@ mod tests {
             0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0,
             2, 0, 0, 0, 2, b'a', b'b', 0, 0, 0, 0, 1, 0, 0, 0, 1, 7, 9, 0,
         ]);
-        let mut r = Encoded(Slice(&w.buf), Encoding::Native);
+        let mut r = Encoded(Slice(&w.buf), Encoding::Native.into());
         assert_eq!((r.sb1().unwrap(), r.ub2().unwrap(), r.ub4().unwrap(), r.sb4().unwrap(), r.ub8().unwrap()), (-127, 0x1234, 0x0102_0304, -2, 300));
         r.bytes(16).unwrap();
         assert_eq!((r.dalc().unwrap(), r.keyword().unwrap()), (b"ab".to_vec(), (vec![], vec![7], 9)));

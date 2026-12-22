@@ -11,7 +11,7 @@ use oraclient::direct::DirectOptions;
 use oraclient::notify::{operation, Event, EventKind, SubscribeOptions};
 use oraclient::pool::{Acquire, PoolConfig};
 use oraclient::txn::{Prepared, XaOptions, XaStart, Xid};
-use oraclient::{named, params, Bind, ClientInfo, Config, Connection, Cursor, Encoding, IntervalDS, IntervalYM, Lob, Number, Object, Rowid, Scroll, SqlType, Timestamp, TypeKind, Value, Zone};
+use oraclient::{named, params, Bind, ClientInfo, Config, Connection, Cursor, Encoding, IntervalDS, IntervalYM, Json, Lob, Number, Object, Rowid, Scroll, SqlType, Timestamp, TypeKind, Value, Zone};
 
 fn config() -> Option<Config> {
     let v = |k: &str| std::env::var(k).ok();
@@ -376,7 +376,8 @@ fn a_running_call_can_be_interrupted() {
     assert_eq!(one::<i32>(&c, "select 5 from dual"), 5);
 }
 
-/// A server process that sleeps only notices urgent data.
+/// A server process that sleeps only notices urgent data, and since 12c not before it wakes up (Oracle's
+/// own client waits just as long).
 #[test]
 fn a_waiting_call_can_be_interrupted() {
     let c = connect!();
@@ -387,12 +388,55 @@ fn a_waiting_call_can_be_interrupted() {
             other.interrupt().unwrap();
         });
         let start = Instant::now();
-        let e = c.execute("begin dbms_lock.sleep(6); end;", &()).unwrap_err();
+        let e = c.execute("begin dbms_lock.sleep(4); end;", &()).unwrap_err();
         assert_eq!(e.code(), Some(1013));
-        assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+        if c.server_version()[0] < 12 {
+            assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+        }
         t.join().unwrap();
         assert_eq!(one::<i32>(&c, "select 5 from dual"), 5);
     }
+}
+
+/// Interrupts arrive at any point of a call or between calls; none may affect a later call.
+#[test]
+fn interrupts_at_any_time() {
+    let c = connect!();
+    let other = c.clone();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let done = stop.clone();
+    let t = std::thread::spawn(move || {
+        for i in 0u64.. {
+            if done.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            std::thread::sleep(Duration::from_micros(300 + i * 7919 % 9000));
+            other.interrupt().unwrap();
+        }
+    });
+    let (mut interrupted, mut completed) = (0, 0);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(4) {
+        // Every third statement fails by itself, which also makes the server send a marker.
+        let sql = if (interrupted + completed) % 3 == 0 { "select 1/0 from dual" } else { "select count(*) from all_users connect by level <= 2 and rownum < 200" };
+        match c.query_row(sql, &()) {
+            Ok(_) => completed += 1,
+            Err(e) if e.code() == Some(1476) => completed += 1,
+            // Recursive SQL reports it within ORA-00604, and 11.2 a break that finds it idle as ORA-03111,
+            // sometimes only in the text and with the number 1013.
+            Err(e) => {
+                assert!(e.to_string().contains("ORA-01013") || matches!(e.code(), Some(1013 | 3111)), "{:?}: {e}", e.code());
+                interrupted += 1;
+            }
+        }
+    }
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    t.join().unwrap();
+    for i in 0..5 {
+        assert_eq!(c.query_row("select :1 from dual", &(i,)).unwrap().unwrap().get::<i32>(0).unwrap(), i);
+    }
+    println!("{interrupted} interrupted, {completed} completed");
+    assert!(interrupted > 0);
 }
 
 #[test]
@@ -417,7 +461,7 @@ fn cached_statements_survive_ddl() {
 #[test]
 fn session_attributes() {
     let c = connect!();
-    c.set_client_info(ClientInfo { identifier: Some("ident".into()), module: Some("mod".into()), action: Some("act".into()), info: Some("inf".into()) }).unwrap();
+    c.set_client_info(ClientInfo { identifier: Some("ident".into()), module: Some("mod".into()), action: Some("act".into()), info: Some("inf".into()), ..Default::default() }).unwrap();
     let env = |k: &str| one::<Option<String>>(&c, &format!("select sys_context('userenv', '{k}') from dual"));
     assert_eq!((env("client_identifier"), env("module"), env("action"), env("client_info")), (Some("ident".into()), Some("mod".into()), Some("act".into()), Some("inf".into())));
     c.set_current_schema("OUTLN").unwrap();
@@ -567,6 +611,10 @@ fn pooling() {
     assert_eq!(p.status().busy, 0);
 }
 
+/// Usually events take a second or two. One server process delivers those of all clients, though, and waits
+/// for listeners of tests that have ended.
+const EVENT_WAIT: Duration = Duration::from_secs(50);
+
 #[test]
 fn change_notification() {
     let c = connect!();
@@ -579,14 +627,14 @@ fn change_notification() {
     let d = config().unwrap().connect().unwrap();
     d.execute("insert into oraclient_cqn values (2, 'b')", &()).unwrap();
     d.commit().unwrap();
-    match s.recv_timeout(Duration::from_secs(12)).unwrap() {
+    match s.recv_timeout(EVENT_WAIT).unwrap() {
         Some(Event::Change(e)) => {
             assert_eq!(e.kind, EventKind::ObjectChange);
             assert!(e.tables[0].table.ends_with("ORACLIENT_CQN"));
             assert_eq!(e.tables[0].rows[0].operation & operation::INSERT, operation::INSERT);
         }
         // A firewall between the database host and this machine has the same effect.
-        r => panic!("no change event within 12 s, got {r:?}; can the server reach this machine on port {}?", s.port()),
+        r => panic!("no change event in time, got {r:?}; can the server reach this machine on port {}?", s.port()),
     }
     s.unsubscribe().unwrap();
 }
@@ -609,13 +657,95 @@ fn protected(mut cfg: Config, e: oraclient::net::security::Encryption, k: oracli
 }
 
 #[test]
+fn implicit_results() {
+    let c = connect!();
+    if c.protocol_version() < 7 {
+        return;
+    }
+    let sql = "declare c1 sys_refcursor; c2 sys_refcursor; begin
+        open c1 for select level n, 'row ' || level t from dual connect by level <= 250; dbms_sql.return_result(c1);
+        open c2 for select sysdate d from dual where :1 = 0; dbms_sql.return_result(c2); :2 := 'done'; end;";
+    let r = c.execute(sql, &params![1, Bind::out(SqlType::Varchar)]).unwrap();
+    assert_eq!((r.results.len(), r.out::<String>(1).unwrap().as_str()), (2, "done"));
+    let rows = r.results[0].rows().collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!((rows.len(), rows[249].get::<i32>("N").unwrap(), rows[249].get::<String>("T").unwrap().as_str()), (250, 250, "row 250"));
+    assert_eq!(r.results[1].columns()[0].ty, SqlType::Date);
+    assert_eq!(r.results[1].rows().count(), 0);
+    assert!(c.execute("begin null; end;", &()).unwrap().results.is_empty());
+}
+
+#[test]
+fn plsql_booleans() {
+    let c = connect!();
+    if c.protocol_version() < 7 {
+        return;
+    }
+    let mut s = c.prepare("declare a boolean := :1; begin :2 := not a; :3 := a and null; :4 := case when a is null then 'null' when a then 'true' else 'false' end; end;");
+    for (v, not, and, text) in [(Some(true), Some(false), None, "true"), (Some(false), Some(true), Some(false), "false"), (None, None, None, "null")] {
+        let r = s.execute(&params![Bind::typed(v, SqlType::Boolean), Bind::out(SqlType::Boolean), Bind::out(SqlType::Boolean), Bind::out(SqlType::Varchar)]).unwrap();
+        assert_eq!((r.out::<Option<bool>>(1).unwrap(), r.out::<Option<bool>>(2).unwrap(), r.out::<String>(3).unwrap().as_str()), (not, and, text));
+    }
+}
+
+#[test]
+fn row_counts_and_sql_id() {
+    let c = connect!();
+    let _t = Fixture::table(&c, "rc", "n number");
+    c.execute("insert into oraclient_rc select mod(level, 3) from dual connect by level <= 10", &()).unwrap();
+    let mut s = c.prepare("delete from oraclient_rc where n = :1");
+    let r = s.row_counts(true).execute_batch(&[(0,), (1,), (7,), (2,)]).unwrap();
+    assert_eq!(r.rows, 10);
+    assert_eq!(r.row_counts, if c.protocol_version() < 7 { vec![] } else { vec![3, 4, 0, 3] });
+    let sql = "select 'oraclient sql id' from dual";
+    let mut q = c.prepare(sql);
+    q.query(&()).unwrap().for_each(drop);
+    if c.protocol_version() >= 8 {
+        assert_eq!(q.sql_id().unwrap(), one::<String>(&c, "select max(sql_id) from v$sql where sql_text = 'select ''oraclient sql id'' from dual'"));
+    } else {
+        assert_eq!(q.sql_id(), None);
+    }
+}
+
+#[test]
+fn a_timeout_keeps_the_session() {
+    let c = connect!();
+    let sid = c.session_id();
+    c.set_call_timeout(Some(Duration::from_millis(600))).unwrap();
+    let start = Instant::now();
+    let e = c.query_row("select count(*) from all_objects a, all_objects b, all_objects d", &()).unwrap_err();
+    assert!(e.code() == Some(3156) && !e.is_fatal(), "{e}");
+    assert!(start.elapsed() < Duration::from_secs(5));
+    assert!(c.is_alive());
+    assert_eq!(one::<i32>(&c, "select 5 from dual"), 5);
+    assert_eq!(c.session_id(), sid);
+}
+
+#[test]
+fn database_operations_are_named() {
+    let c = connect!();
+    c.set_client_info(ClientInfo { operation: Some("ORACLIENT_OP".into()), ..Default::default() }).unwrap();
+    let sql = "select max(dbop_name) from v$sql_monitor where dbop_name = 'ORACLIENT_OP'";
+    // The operation shows up while it runs long enough to be monitored.
+    if c.protocol_version() >= 7 {
+        let _: i64 = one(&c, "select /*+ monitor */ count(*) from dual");
+        assert_eq!(one::<Option<String>>(&c, sql).as_deref(), Some("ORACLIENT_OP"));
+    } else {
+        c.ping().unwrap();
+    }
+}
+
+#[test]
 fn native_encryption() {
     use oraclient::net::security::{Checksum::*, Encryption::*, Level, Security};
     let Some(cfg) = config() else { return };
     let all = [
         (Aes256, Sha1), (Aes192, Md5), (Aes128, Sha1), (TripleDes168, Sha1), (TripleDes112, Md5), (Rc4_256, Sha1),
         (Rc4_128, Md5), (Rc4_56, Sha1), (Rc4_40, Md5), (Des56, Sha1), (Des40, Md5),
+        // Since 12.1.
+        (Aes256, Sha256), (Aes256, Sha384), (Aes128, Sha512),
     ];
+    let known = if cfg.connect().unwrap().server_version()[0] < 12 { all.len() - 3 } else { all.len() };
+    let all = &all[..known];
     std::thread::scope(|s| {
         for group in all.chunks(2) {
             let cfg = &cfg;
@@ -824,12 +954,12 @@ fn queue_notification() {
     (m.correlation, m.priority) = ("c9".into(), 4);
     let id = c.raw_queue("ORACLIENT_NQ").enqueue(&m, &EnqueueOptions::default()).unwrap();
     c.commit().unwrap();
-    match s.recv_timeout(Duration::from_secs(15)).unwrap() {
+    match s.recv_timeout(EVENT_WAIT).unwrap() {
         Some(Event::Queue(e)) => {
             assert!(e.queue.contains("ORACLIENT_NQ"), "{e:?}");
             assert_eq!((&e.message_id, &e.payload[..], e.correlation.as_str(), e.priority), (&id, &b"ping"[..], "c9", 4));
         }
-        r => panic!("no queue event within 15 s, got {r:?}"),
+        r => panic!("no queue event in time, got {r:?}"),
     }
     s.unsubscribe().unwrap();
 }
@@ -849,12 +979,12 @@ fn query_change_notification() {
     c.commit().unwrap();
     c.execute("update oraclient_qcn set v = 'z' where id = 1", &()).unwrap();
     c.commit().unwrap();
-    match s.recv_timeout(Duration::from_secs(12)).unwrap() {
+    match s.recv_timeout(EVENT_WAIT).unwrap() {
         Some(Event::Change(e)) => {
             assert_eq!((e.kind, e.queries.len(), e.queries[0].query_id), (EventKind::QueryChange, 1, id), "{e:?}");
             assert_eq!(e.queries[0].tables[0].rows[0].operation & operation::UPDATE, operation::UPDATE, "{e:?}");
         }
-        r => panic!("no query event within 12 s, got {r:?}"),
+        r => panic!("no query event in time, got {r:?}"),
     }
     s.unsubscribe().unwrap();
 }
@@ -923,4 +1053,115 @@ fn buffered_messages_and_tags() {
     drop(s);
     let again = p.get_with(&Acquire { tag: "german".into(), ..Default::default() }).unwrap();
     assert_eq!(one::<i64>(&again, "select sys_context('userenv', 'sid') from dual"), sid);
+}
+
+#[test]
+fn json_values() {
+    let c = connect!();
+    let v: Json = r#"{"name":"Zoë 😀 ✓","list":[1,2.5,null,true],"sub":{"x":"y"}}"#.parse().unwrap();
+    let _t = Fixture::table(&c, "json", "id number, v varchar2(4000), c clob, b blob");
+    // Longer than a VARCHAR2 of older servers.
+    let big = Json::from((0..3000).collect::<Vec<i32>>());
+    let sql = "insert into oraclient_json values (:1, :2, :3, :4)";
+    c.execute(sql, &(1, v.clone(), v.clone(), Bind::typed(v.clone(), SqlType::Blob))).unwrap();
+    c.execute(sql, &(2, None::<Json>, Bind::typed(big.clone(), SqlType::Clob), None::<Json>)).unwrap();
+    let r = c.query_row("select v, c, b from oraclient_json where id = 1", &()).unwrap().unwrap();
+    for i in 0..3 {
+        assert_eq!(r.get::<Json>(i).unwrap(), v);
+    }
+    let r = c.query_row("select v, c from oraclient_json where id = 2", &()).unwrap().unwrap();
+    assert_eq!((r.get::<Option<Json>>(0).unwrap(), r.get::<Json>(1).unwrap()), (None, big));
+    if c.server_version()[0] >= 12 {
+        c.execute("alter table oraclient_json add constraint oraclient_json_c check (c is json)", &()).unwrap();
+        let rows = c.query("select v, c from oraclient_json", &()).unwrap();
+        assert_eq!(rows.columns().iter().map(|c| c.is_json).collect::<Vec<_>>(), [false, true]);
+    }
+    if c.protocol_version() >= 14 {
+        let r = c.query_row("select json(:1), json_scalar(sysdate) from dual", &[&v]).unwrap().unwrap();
+        assert_eq!(r.get::<Json>(0).unwrap(), v);
+        assert!(matches!(r.get::<Json>(1).unwrap(), Json::Timestamp(_)));
+    }
+}
+
+#[test]
+fn soda_collections() {
+    let c = connect!();
+    if c.server_version()[0] < 18 {
+        return eprintln!("skipped: needs 18c");
+    }
+    let s = c.soda();
+    let name = "ORACLIENT_docs";
+    let _ = s.drop_collection(name);
+    let _ = s.drop_collection("ORACLIENT_other");
+    assert!(s.open_collection(name).unwrap().is_none());
+    let p = s.create_collection(name, None).unwrap();
+    assert!(s.collection_names("ORACLIENT").unwrap().contains(&name.to_string()));
+    assert_eq!(p.metadata()["tableName"].as_str(), Some(name));
+
+    let person = |n: &str, age: i32| Json::object([("name", Json::from(n)), ("age", age.into())]);
+    let ada = p.insert(&person("Ada", 36).into()).unwrap();
+    assert_eq!(ada.json().unwrap(), person("Ada", 36));
+    assert!(!ada.version.is_empty() && ada.created_on.is_some() && ada.last_modified.is_some());
+    // One is too large for the group.
+    let mut docs: Vec<_> = (0..250).map(|i| person(&format!("n{i}"), i).into()).collect();
+    docs.insert(100, person(&"x".repeat(50_000), -1).into());
+    let keys = p.insert_many(&docs).unwrap();
+    assert_eq!(keys.len(), 251);
+    assert_eq!(p.find().key(&keys[100]).one().unwrap().unwrap().json().unwrap()["age"].as_i64(), Some(-1));
+    assert_eq!(p.find().key(&keys[250]).one().unwrap().unwrap().json().unwrap()["name"].as_str(), Some("n249"));
+
+    let old: Json = r#"{"$query": {"age": {"$gte": 240}}, "$orderby": {"age": -1}}"#.parse().unwrap();
+    let found = p.find().filter(&old).documents().unwrap();
+    let ages: Vec<_> = found.iter().map(|d| d.json().unwrap()["age"].as_i64().unwrap()).collect();
+    assert_eq!(ages, (240..250).rev().collect::<Vec<_>>());
+    let page = p.find().filter(&old).skip(2).limit(3).documents().unwrap();
+    assert_eq!(page.iter().map(|d| d.key.clone()).collect::<Vec<_>>(), found[2..5].iter().map(|d| d.key.clone()).collect::<Vec<_>>());
+    assert_eq!(p.find().count().unwrap(), 252);
+    assert_eq!(p.find().keys(&keys[..3]).count().unwrap(), 3);
+    assert_eq!(p.find().keys(Vec::<String>::new()).count().unwrap(), 0);
+
+    assert!(p.find().key(&ada.key).version(&ada.version).replace(&person("Ada", 37).into()).unwrap());
+    // The version has changed.
+    assert!(!p.find().key(&ada.key).version(&ada.version).replace(&person("Ada", 38).into()).unwrap());
+    assert_eq!(p.find().key(&ada.key).one().unwrap().unwrap().json().unwrap()["age"].as_i64(), Some(37));
+    assert_eq!(p.find().keys(&keys[..5]).remove().unwrap(), 5);
+    assert!(p.find().replace(&ada).is_err());
+    c.commit().unwrap();
+
+    // Other content types, and keys given by the client.
+    for ty in ["CLOB", "VARCHAR2"] {
+        let m = format!(r#"{{"keyColumn":{{"assignmentMethod":"CLIENT"}},"contentColumn":{{"name":"DOC","sqlType":"{ty}"}}}}"#);
+        let q = s.create_collection("ORACLIENT_other", Some(&m.parse().unwrap())).unwrap();
+        let d = q.insert(&oraclient::soda::Document::from(person("Bob", 5)).with_key("k1")).unwrap();
+        assert_eq!((d.key.as_str(), d.json().unwrap()), ("k1", person("Bob", 5)));
+        c.commit().unwrap();
+        assert!(s.drop_collection("ORACLIENT_other").unwrap());
+    }
+    // Groups of documents in a CLOB column.
+    let m = r#"{"contentColumn":{"name":"DOC","sqlType":"CLOB"}}"#.parse().unwrap();
+    let q = s.create_collection("ORACLIENT_other", Some(&m)).unwrap();
+    assert_eq!(q.insert_many(&[person("Öc", 1).into(), person("d", 2).into()]).unwrap().len(), 2);
+    assert_eq!(q.find().filter(&r#"{"name": "Öc"}"#.parse().unwrap()).documents().unwrap().len(), 1);
+    c.rollback().unwrap();
+    assert!(s.drop_collection("ORACLIENT_other").unwrap());
+    p.create_index(&r#"{"name": "ORACLIENT_AGE", "fields": [{"path": "age", "datatype": "number"}]}"#.parse().unwrap()).unwrap();
+    assert!(p.drop_index("ORACLIENT_AGE").unwrap());
+    assert!(s.drop_collection(name).unwrap());
+    assert!(!s.drop_collection(name).unwrap());
+    assert!(p.find().count().is_err());
+}
+
+#[test]
+fn easy_connect_parameters() {
+    let Some(mut c) = config() else { return eprintln!("skipped: no database configured") };
+    if c.connect_string.contains(['(', '?']) || !c.connect_string.contains('/') {
+        return;
+    }
+    // The first address answers nothing.
+    c.connect_string = format!("127.0.0.1:1,{}?connect_timeout=20&transport_connect_timeout=5&expire_time=1&sdu=16384&connection_id_prefix=ORACLIENT-", c.connect_string.trim_start_matches("//"));
+    let conn = c.connect().unwrap();
+    let id = conn.connection_id();
+    assert!(id.starts_with("ORACLIENT-") && id.len() == 34, "{id}");
+    assert_eq!(one::<i32>(&conn, "select 1 from dual"), 1);
+    assert_eq!(conn.ltxid(), None);
 }

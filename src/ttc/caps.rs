@@ -1,5 +1,5 @@
 //! Protocol and datatype negotiation.
-use super::codec::{Encoding, Read, Writer};
+use super::codec::{Encoding, Read, Wire, Writer};
 use crate::error::{Error, Result};
 
 /// Database character set ids the client handles itself.
@@ -7,13 +7,23 @@ pub const AL32UTF8: u16 = 873;
 pub const UTF8: u16 = 871;
 pub const AL16UTF16: u16 = 2000;
 
-/// Highest TTC field version implemented (6 = 11.2).
-pub const FIELD_VERSION: u8 = 6;
+/// Highest TTC field version implemented: 6 is 11.2, 7 12.1, 8 12.2, 10 18c, 12 19c, 14 20c and 16 21c.
+pub const FIELD_VERSION: u8 = 16;
 
-const CLIENT_CCAPS: [u8; 38] = [
-    6, 1, 0, 0, 0x2a, 1, 1, FIELD_VERSION, 1, 1, 1, 1, 1, 1, 0, 41, 0x90, 3, 7, 3, 0, 1, 0, 79, 1, 55, 4, 1, 0, 0, 0, 12, 0, 0, 6, 0, 3, 0x83,
+/// Bits of compile capability 37.
+const TTC3_TZ_VERSION: u8 = 2;
+const TTC3_LTXID: u8 = 8;
+const TTC3_IMPLICIT_RESULTS: u8 = 0x10;
+const TTC3_BIG_CHUNKS: u8 = 0x20;
+
+/// Element 34 is the highest server piggyback understood.
+/// Element 23 is about LOBs, 42 announces that values like JSON may travel without a stored LOB.
+const CLIENT_CCAPS: [u8; 43] = [
+    6, 1, 0, 0, 0x2a, 1, 1, FIELD_VERSION, 1, 1, 1, 1, 1, 1, 0, 41, 0x90, 3, 7, 3, 0, 1, 0, 0xcf, 1, 55, 4, 1, 0, 0, 0, 12, 0, 0, 11, 0, 3, 0x81 | TTC3_TZ_VERSION | TTC3_LTXID | TTC3_IMPLICIT_RESULTS | TTC3_BIG_CHUNKS,
+    0, 0, 0, 0, 1,
 ];
-const CLIENT_RCAPS: [u8; 7] = [2, 1, 0, 0, 0, 0, 0];
+/// Element 6, bit 2: values of 32767 bytes.
+const CLIENT_RCAPS: [u8; 7] = [2, 1, 0, 0, 0, 0, 4];
 
 /// What the server said about itself.
 #[derive(Debug, Clone, Default)]
@@ -33,6 +43,10 @@ impl ServerCaps {
     /// Field version both sides understand.
     pub fn field_version(&self) -> u8 {
         cap(&self.compile, 7).min(FIELD_VERSION)
+    }
+    /// True if the server can return result sets without a bind variable.
+    pub fn implicit_results(&self) -> bool {
+        cap(&self.compile, 37) & TTC3_IMPLICIT_RESULTS != 0
     }
     /// True when every reply ends with an end-of-call status word.
     pub fn end_of_call_status(&self) -> bool {
@@ -73,20 +87,20 @@ pub fn read_protocol(r: &mut impl Read) -> Result<ServerCaps> {
 fn datatypes() -> Vec<(u16, Option<(u16, u16)>)> {
     let mut v: Vec<(u16, Option<(u16, u16)>)> = Vec::with_capacity(330);
     let ranges: &[(u16, u16)] = &[
-        (1, 1), (8, 8), (10, 11), (23, 33), (40, 41), (96, 96), (100, 102), (106, 106), (109, 109), (111, 115), (117, 117), (120, 120), (146, 146),
-        (178, 183), (185, 190), (208, 208), (231, 231), (233, 233), (290, 294), (298, 313), (315, 323), (327, 329), (331, 331), (333, 346), (348, 349),
+        (1, 1), (8, 8), (10, 11), (23, 33), (40, 41), (96, 96), (100, 102), (106, 106), (109, 109), (111, 115), (117, 117), (119, 120), (146, 146),
+        (178, 183), (185, 190), (208, 208), (231, 231), (233, 233), (252, 252), (290, 294), (298, 313), (315, 323), (327, 329), (331, 331), (333, 346), (348, 349),
         (354, 355), (359, 359), (363, 363), (380, 391), (393, 401), (404, 407), (413, 427), (429, 433), (449, 450), (454, 463), (466, 486), (490, 496),
-        (498, 502), (509, 510), (513, 514), (516, 543), (546, 546), (551, 551), (560, 560), (563, 565), (572, 576), (578, 578), (580, 585), (590, 592),
+        (498, 502), (509, 510), (513, 514), (516, 564), (566, 605), (611, 617), (622, 653), (655, 655),
     ];
     for &(a, b) in ranges {
         v.extend((a..=b).map(|t| (t, Some((t, 1)))));
     }
     v.extend([(2, 2), (12, 12), (3, 2), (4, 2), (6, 2), (7, 2), (68, 2), (91, 2), (152, 2), (153, 2), (154, 2), (172, 2), (156, 12), (184, 12)].map(|(t, c)| (t, Some((c, 10)))));
     v.extend(
-        [(5, 1), (9, 1), (94, 1), (155, 1), (15, 23), (95, 23), (39, 120), (97, 96), (104, 11), (108, 109), (110, 111), (116, 102), (195, 112), (196, 113), (197, 114), (232, 231), (241, 109)]
+        [(5, 1), (9, 1), (94, 1), (155, 1), (15, 23), (95, 23), (39, 120), (97, 96), (104, 11), (108, 109), (110, 111), (116, 102), (195, 112), (196, 113), (197, 114), (198, 119), (232, 231), (241, 109)]
             .map(|(t, c)| (t, Some((c, 1)))),
     );
-    v.extend([13, 14, 16, 17, 18, 19, 20, 21, 22, 58, 69, 70, 74, 76, 105, 118, 119, 121, 122, 123, 136, 147, 191, 192, 209, 515].map(|t| (t, None)));
+    v.extend([13, 14, 16, 17, 18, 19, 20, 21, 22, 58, 69, 70, 74, 76, 105, 118, 121, 122, 123, 136, 147, 191, 192, 209, 250, 251, 515].map(|t| (t, None)));
     v.sort_by_key(|x| x.0);
     v
 }
@@ -150,7 +164,7 @@ pub fn datatype_request(s: &ServerCaps, enc: Encoding) -> Vec<u8> {
 }
 
 /// Reads the datatype reply, after its message code, and returns the encoding the server chose.
-pub fn read_datatypes(r: &mut impl Read, s: &ServerCaps) -> Result<Encoding> {
+pub fn read_datatypes(r: &mut impl Read, s: &ServerCaps) -> Result<Wire> {
     if cap(&s.runtime, 1) & 1 != 0 && cap(&s.compile, 37) & 2 != 0 {
         r.bytes(15)?;
     }
@@ -173,6 +187,7 @@ pub fn read_datatypes(r: &mut impl Read, s: &ServerCaps) -> Result<Encoding> {
         n if n == NATIVE_REPS.len() => Ok(Encoding::Native),
         _ => Err(Error::proto("the server accepts only some native integers; connect with the universal encoding")),
     }
+    .map(|encoding| Wire { encoding, big_chunks: cap(&s.compile, 37) & TTC3_BIG_CHUNKS != 0 })
 }
 
 /// Builds server-side replies, for tests against a scripted server.
@@ -207,8 +222,8 @@ mod tests {
             let s = ServerCaps { compile, runtime: vec![2, rc1], ..Default::default() };
             let m = datatype_request(&s, Encoding::Universal);
             // Skip code, charsets, flags and capabilities: the rest has the shape of a reply.
-            let mut r = Slice(&m[6 + 1 + 38 + 1 + 7..]);
-            assert_eq!(read_datatypes(&mut r, &s).unwrap(), Encoding::Universal);
+            let mut r = Slice(&m[6 + 1 + CLIENT_CCAPS.len() + 1 + CLIENT_RCAPS.len()..]);
+            assert_eq!(read_datatypes(&mut r, &s).unwrap().encoding, Encoding::Universal);
             assert!(r.0.is_empty());
         }
     }
@@ -227,7 +242,7 @@ mod tests {
             w.u16be(0);
             read_datatypes(&mut Slice(&w.buf), &s)
         };
-        assert_eq!((reply(9).unwrap(), reply(0).unwrap()), (Encoding::Native, Encoding::Universal));
+        assert_eq!((reply(9).unwrap().encoding, reply(0).unwrap().encoding), (Encoding::Native, Encoding::Universal));
         assert!(reply(3).is_err());
     }
 
@@ -235,7 +250,8 @@ mod tests {
     fn narrow_type_ids_for_old_servers() {
         let s = ServerCaps { compile: vec![0; 20], ..Default::default() };
         let m = datatype_request(&s, Encoding::Universal);
-        assert_eq!(&m[53..57], &[1, 1, 1, 0]);
-        read_datatypes(&mut Slice(&m[53..]), &s).unwrap();
+        let list = &m[8 + CLIENT_CCAPS.len() + CLIENT_RCAPS.len()..];
+        assert_eq!(&list[..4], &[1, 1, 1, 0]);
+        read_datatypes(&mut Slice(list), &s).unwrap();
     }
 }

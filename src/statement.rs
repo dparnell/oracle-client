@@ -82,7 +82,7 @@ impl<T: ToBind> ToBind for Option<T> {
     }
 }
 macro_rules! to_bind { ($($t:ty)*) => { $(impl ToBind for $t { fn to_bind(&self) -> Bind { Bind { value: self.clone().into(), ..Default::default() } } })* } }
-to_bind!(i8 i16 i32 i64 i128 isize u8 u16 u32 u64 usize f32 f64 bool String Vec<u8> crate::types::Number crate::types::Timestamp crate::types::IntervalYM crate::types::IntervalDS Rowid crate::lob::Lob crate::types::Object Cursor);
+to_bind!(i8 i16 i32 i64 i128 isize u8 u16 u32 u64 usize f32 f64 bool String Vec<u8> crate::types::Number crate::types::Timestamp crate::types::IntervalYM crate::types::IntervalDS Rowid crate::lob::Lob crate::types::Object crate::types::Json Cursor);
 impl ToBind for str {
     fn to_bind(&self) -> Bind {
         Bind { value: self.into(), ..Default::default() }
@@ -174,6 +174,7 @@ pub(crate) struct Parsing {
     pub columns: Arc<[Column]>,
     pub defines: Vec<Oac>,
     pub defined: bool,
+    pub sql_id: String,
     /// Incremented by every execution, invalidating older result sets.
     pub generation: u64,
     /// Session the cursor belongs to.
@@ -230,6 +231,10 @@ pub struct Executed {
     pub errors: Vec<BatchError>,
     /// The statement was compiled with errors (`CREATE PROCEDURE` and similar).
     pub compiled_with_errors: bool,
+    /// Rows affected by each iteration of a batch run with [`Statement::row_counts`].
+    pub row_counts: Vec<u64>,
+    /// Result sets that PL/SQL returned with `DBMS_SQL.RETURN_RESULT`, in order.
+    pub results: Vec<Cursor>,
     out: Vec<Option<Value>>,
     names: Vec<String>,
 }
@@ -258,6 +263,7 @@ pub struct Statement {
     fetch_size: u32,
     lob_prefetch: u32,
     batch_errors: bool,
+    row_counts: bool,
     registration: u64,
     query_id: u64,
 }
@@ -274,6 +280,7 @@ impl Statement {
             fetch_size: o.fetch_size,
             lob_prefetch: o.lob_prefetch,
             batch_errors: false,
+            row_counts: false,
             registration: 0,
             query_id: 0,
         }
@@ -303,6 +310,17 @@ impl Statement {
     pub fn batch_errors(&mut self, on: bool) -> &mut Self {
         self.batch_errors = on;
         self
+    }
+    /// Reports the rows affected by each iteration of array DML in [`Executed::row_counts`]. Needs a
+    /// 12.1 server; older ones report nothing.
+    pub fn row_counts(&mut self, on: bool) -> &mut Self {
+        self.row_counts = on;
+        self
+    }
+    /// The `SQL_ID` of the statement in `V$SQL`, known after it was executed on a 12.2 server or later.
+    pub fn sql_id(&self) -> Option<String> {
+        let s = self.h.state.lock().unwrap().sql_id.clone();
+        (!s.is_empty()).then_some(s)
     }
     /// Associates the query with a change notification registration.
     pub fn registration(&mut self, id: u64) -> &mut Self {
@@ -335,11 +353,20 @@ impl Statement {
                 Some(t) => t,
                 None => col.iter().filter(|b| !b.value.is_null()).map(|b| b.value.sql_type()).reduce(widest).unwrap_or(SqlType::Varchar),
             };
+            if ty == SqlType::Json && self.h.conn.protocol_version() < crate::exec::VERSION_JSON {
+                if dir != Dir::In {
+                    return Err(Error::Usage("the server has no JSON type; fetch the text instead".into()));
+                }
+                ty = SqlType::Varchar;
+            }
             let mut values = Vec::with_capacity(col.len());
             let mut size = col.iter().filter_map(|b| b.size).max().unwrap_or(0);
             let mut longest = 0;
             for b in col {
                 let mut v = b.value;
+                if let (Value::Json(j), true) = (&v, ty != SqlType::Json) {
+                    v = if matches!(ty, SqlType::Blob | SqlType::Raw) { Value::Bytes(j.to_string().into_bytes()) } else { Value::Text(conn.json_text(j)) };
+                }
                 if let (Value::Text(_) | Value::Bytes(_), true) = (&v, ty.is_lob()) {
                     v = Value::Lob(conn.temp_lob_from(&ty, &v)?);
                 }
@@ -473,7 +500,7 @@ impl Statement {
             is_query: query,
             is_plsql: plsql,
             iterations: if query { if fetch { self.fetch_size } else { 0 } } else { iterations as u32 },
-            flags,
+            flags: if self.row_counts && !query { flags | flag::ROW_COUNTS } else { flags },
             slots: &slots,
             row_data: vec![],
             defines: &defines,
@@ -484,14 +511,19 @@ impl Statement {
         let mut reply = {
             let mut c = conn.lock()?;
             if !slots.is_empty() {
-                e.row_data = encode_rows(&slots, iterations, conn.charsets(), c.net.encoding)?;
+                e.row_data = encode_rows(&slots, iterations, conn.charsets(), c.net.wire)?;
             }
             let body = e.body(&c)?;
-            Receiver::new(conn, defines.clone(), &slots, returning).run(&mut c, op::EXECUTE, &body)?
+            let mut r = Receiver::new(conn, defines.clone(), &slots, returning);
+            r.extras = (e.wants_row_counts(c.ver), e.wants_sql_id(c.ver));
+            r.run(&mut c, op::EXECUTE, &body)?
         };
         self.query_id = reply.query_id;
         if reply.end.cursor != 0 {
             st.id = reply.end.cursor;
+        }
+        if !reply.sql_id.is_empty() {
+            st.sql_id = std::mem::take(&mut reply.sql_id);
         }
         if let Some(cols) = reply.columns.take() {
             st.columns = cols.into();
@@ -537,6 +569,8 @@ impl Statement {
             rowid: (!r.end.rowid.is_null()).then_some(r.end.rowid),
             errors: r.end.batch,
             compiled_with_errors: r.end.flags & 4 != 0 || r.end.warning & 0x20 != 0,
+            row_counts: r.row_counts,
+            results: r.implicit,
             out,
             names: self.h.parsed.binds.clone(),
         }
@@ -641,12 +675,15 @@ impl Statement {
         };
         let mut c = h.conn.lock()?;
         let body = e.body(&c)?;
-        let r = Receiver::new(&h.conn, vec![], &[], None).run(&mut c, op::EXECUTE, &body)?;
+        let mut r = Receiver::new(&h.conn, vec![], &[], None);
+        r.extras = (false, e.wants_sql_id(c.ver));
+        let r = r.run(&mut c, op::EXECUTE, &body)?;
         if r.end.code != 0 {
             return Err(r.end.error());
         }
         st.id = r.end.cursor;
         st.columns = r.columns.unwrap_or_default().into();
+        st.sql_id = r.sql_id;
         Ok(st.columns.clone())
     }
 }

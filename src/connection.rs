@@ -25,6 +25,14 @@ pub enum Privilege {
     Sysdba,
     Sysoper,
     Sysasm,
+    /// Backup and recovery, since 12.1 like the following ones.
+    Sysbackup,
+    /// Data Guard.
+    Sysdg,
+    /// Key management.
+    Syskm,
+    /// Real Application Clusters, since 12.2.
+    Sysrac,
 }
 
 /// Whether a pooled server session may carry state from an earlier user.
@@ -36,11 +44,56 @@ pub enum Purity {
     SelfPurity,
 }
 
+type Signer = Arc<dyn Fn(&[u8]) -> Result<Vec<u8>> + Send + Sync>;
+
+/// Access token of an identity service, used instead of a password. Needs a TCPS connection.
+#[derive(Clone)]
+pub struct AccessToken {
+    token: String,
+    signer: Option<Signer>,
+}
+
+impl AccessToken {
+    /// A bearer token, for example an OAuth 2.0 access token.
+    pub fn bearer(token: impl Into<String>) -> AccessToken {
+        AccessToken { token: token.into(), signer: None }
+    }
+    /// A token whose owner must prove to have the private key it was issued for, like the database
+    /// tokens of Oracle Cloud Infrastructure. `sign` makes an RSA signature (PKCS #1 v1.5 with
+    /// SHA-256) of the given bytes.
+    pub fn with_proof(token: impl Into<String>, sign: impl Fn(&[u8]) -> Result<Vec<u8>> + Send + Sync + 'static) -> AccessToken {
+        AccessToken { token: token.into(), signer: Some(Arc::new(sign)) }
+    }
+    fn present(&self, d: &Description, peer: std::net::SocketAddr, now: std::time::SystemTime) -> Result<crate::rpc::Token> {
+        let proof = match &self.signer {
+            None => None,
+            Some(sign) => {
+                let service = d.connect_data.get("SERVICE_NAME").ok_or_else(|| Error::Config("signed tokens need a SERVICE_NAME".into()))?;
+                let header = format!("date: {}\n(request-target): {service}\nhost: {}:{}", http_date(now)?, peer.ip(), peer.port());
+                let signature = crate::net::base64(&sign(header.as_bytes())?);
+                Some((header, signature))
+            }
+        };
+        Ok(crate::rpc::Token { text: self.token.trim().to_string(), proof })
+    }
+}
+
+/// Like `Sun, 06 Nov 1994 08:49:37 GMT`.
+fn http_date(t: std::time::SystemTime) -> Result<String> {
+    let s = t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let c = crate::types::Timestamp::from_unix(s, 0, crate::types::Zone::Offset(0))?;
+    let day = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][(s / 86400 % 7) as usize];
+    let month = &"JanFebMarAprMayJunJulAugSepOctNovDec"[c.month as usize * 3 - 3..][..3];
+    Ok(format!("{day}, {:02} {month} {} {:02}:{:02}:{:02} GMT", c.day, c.year, c.hour, c.minute, c.second))
+}
+
 /// Connection settings.
 #[derive(Clone)]
 pub struct Config {
     pub user: String,
     pub password: String,
+    /// Authenticates by this token; `user` and `password` are not used then.
+    pub token: Option<AccessToken>,
     /// EZConnect string, full descriptor or tnsnames.ora alias.
     pub connect_string: String,
     pub privilege: Privilege,
@@ -59,7 +112,8 @@ pub struct Config {
     pub nls_language: String,
     pub nls_territory: String,
     pub connect_timeout: Option<Duration>,
-    /// Longest wait for the server during a call; the connection is abandoned when it passes.
+    /// Longest wait for the server during a call. A call that takes longer is interrupted and fails with
+    /// ORA-03156; the session remains usable if the server reacts in time, else it is abandoned.
     pub call_timeout: Option<Duration>,
     pub fetch_size: u32,
     pub lob_prefetch: u32,
@@ -104,6 +158,7 @@ impl Config {
         Config {
             user,
             password: password.into(),
+            token: None,
             connect_string: connect_string.into(),
             privilege: Privilege::None,
             prelim: false,
@@ -140,7 +195,13 @@ impl Config {
         Connection::open(self)
     }
 
-    fn logon(&self, pooled: bool) -> Result<Logon> {
+    fn logon(&self, d: &Description) -> Result<Logon> {
+        let class = if self.connection_class.is_empty() { d.connect_data.get("POOL_CONNECTION_CLASS").unwrap_or("").to_string() } else { self.connection_class.clone() };
+        let purity = match (self.purity, d.connect_data.get("POOL_PURITY").map(str::to_ascii_uppercase).as_deref()) {
+            (Purity::Default, Some("NEW")) => Purity::New,
+            (Purity::Default, Some("SELF")) => Purity::SelfPurity,
+            (p, _) => p,
+        };
         let quote = |s: &str| -> Result<String> {
             if s.contains(['\'', '\0']) { Err(Error::Config(format!("invalid setting {s:?}"))) } else { Ok(format!("'{s}'")) }
         };
@@ -156,14 +217,19 @@ impl Config {
             Privilege::Sysdba => mode::SYSDBA,
             Privilege::Sysoper => mode::SYSOPER,
             Privilege::Sysasm => mode::SYSASM,
+            Privilege::Sysbackup => mode::SYSBACKUP,
+            Privilege::Sysdg => mode::SYSDG,
+            Privilege::Syskm => mode::SYSKM,
+            Privilege::Sysrac => mode::SYSRAC,
         };
         if self.prelim {
             m |= mode::PRELIM;
         }
         let id = client_id(&self.program);
         Ok(Logon {
-            user: self.user.clone(),
+            user: if self.token.is_some() { String::new() } else { self.user.clone() },
             password: self.password.clone(),
+            token: None,
             new_password: self.new_password.clone(),
             proxy_client: self.proxy_client.clone(),
             mode: m,
@@ -175,13 +241,13 @@ impl Config {
             edition: self.edition.clone(),
             alter_session: alter,
             roles: self.roles.clone(),
-            pool: (pooled || !self.connection_class.is_empty()).then(|| {
-                (self.connection_class.clone(), match self.purity {
+            pool: (d.is_pooled() || !class.is_empty()).then_some(
+                (class, match purity {
                     Purity::Default => 0,
                     Purity::New => 1,
                     Purity::SelfPurity => 2,
                 })
-            }),
+            ),
         })
     }
 }
@@ -260,13 +326,23 @@ impl Connection {
     /// Opens a session.
     fn establish(config: &Config) -> Result<(Core, Description)> {
         let descs = descriptor::resolve(&config.connect_string, config.tns_admin.as_deref())?;
-        let (sqlnet, disable_oob) = descriptor::sqlnet_settings(config.tns_admin.as_deref())?;
-        let options = Options { timeout: config.connect_timeout, security: config.security.clone().unwrap_or(sqlnet), disable_oob: disable_oob || config.disable_oob, tls: config.tls.clone() };
+        let mut settings = descriptor::sqlnet_settings(config.tns_admin.as_deref())?;
+        if let Some(s) = &config.security {
+            settings.security = s.clone();
+        }
+        let options = Options { timeout: config.connect_timeout, settings, disable_oob: config.disable_oob, tls: config.tls.clone() };
         let (mut net, description) = Session::connect(&descs, &client_id(&config.program), &options)?;
-        net.set_timeout(config.connect_timeout)?;
+        net.set_timeout(description.connect_timeout.or(options.settings.connect_timeout).or(config.connect_timeout))?;
         let mut core = Core::new(net, config.encoding)?;
-        core.logon(&config.logon(description.is_pooled())?)?;
-        core.net.set_timeout(config.call_timeout)?;
+        let mut logon = config.logon(&description)?;
+        if let Some(t) = &config.token {
+            if !core.net.is_tls() {
+                return Err(Error::Config("access tokens are only sent over TCPS".into()));
+            }
+            logon.token = Some(t.present(&description, core.net.peer()?, std::time::SystemTime::now())?);
+        }
+        core.logon(&logon)?;
+        core.net.set_call_timeout(config.call_timeout)?;
         Ok((core, description))
     }
 
@@ -361,11 +437,15 @@ impl Connection {
     }
     /// Representation of integers in this session's messages.
     pub fn encoding(&self) -> Result<Encoding> {
-        Ok(self.lock()?.net.encoding)
+        Ok(self.lock()?.net.wire.encoding)
     }
     /// Character sets of the database: ordinary and national.
     pub(crate) fn charsets(&self) -> Charsets {
         (self.0.charset, self.0.ncharset, self.0.zone.get().copied())
+    }
+    /// JSON as text that survives the conversion to the database character set.
+    pub(crate) fn json_text(&self, j: &crate::types::Json) -> String {
+        if matches!(self.0.charset, 871 | 873) { j.to_string() } else { j.to_ascii() }
     }
     /// Offset of the database's time zone in minutes, asked for once.
     pub(crate) fn db_zone(&self) -> Result<i16> {
@@ -463,7 +543,8 @@ impl Connection {
     pub fn ping(&self) -> Result<()> {
         self.lock()?.simple(op::PING, &[]).map(drop)
     }
-    /// Interrupts the call running in another thread; it fails with ORA-01013.
+    /// Interrupts the call running in another thread; it fails with ORA-01013, even if the server has
+    /// just completed it (servers up to 11.2 then report ORA-03111). Does nothing when no call is running.
     pub fn interrupt(&self) -> Result<()> {
         self.0.interrupter.lock().unwrap().interrupt()
     }
@@ -482,8 +563,9 @@ impl Connection {
         c.logoff();
         Ok(())
     }
+    /// Changes the longest wait for the server, see [`Config::call_timeout`].
     pub fn set_call_timeout(&self, t: Option<Duration>) -> Result<()> {
-        self.lock()?.net.set_timeout(t)
+        self.lock()?.net.set_call_timeout(t)
     }
     /// Changes the password of the connected user.
     pub fn change_password(&self, old: &str, new: &str) -> Result<()> {
@@ -500,6 +582,7 @@ impl Connection {
             module: i.module.or(old.module),
             action: i.action.or(old.action),
             info: i.info.or(old.info),
+            operation: i.operation.or(old.operation),
         });
         Ok(())
     }
@@ -578,6 +661,16 @@ impl Connection {
     pub fn protection(&self) -> Result<(Option<Encryption>, Option<Checksum>)> {
         let c = self.lock()?;
         Ok(c.net.protection().map_or((None, None), |p| (p.encryption(), p.checksum())))
+    }
+    /// Name of this connection in the logs and traces of all parties, sent while connecting.
+    pub fn connection_id(&self) -> String {
+        self.0.core.lock().unwrap_or_else(|e| e.into_inner()).net.connection_id.clone()
+    }
+    /// Logical transaction identifier, if Transaction Guard is enabled for the service (since 12.1).
+    ///
+    /// After a lost connection, `DBMS_APP_CONT.GET_LTXID_OUTCOME` tells whether the commit happened.
+    pub fn ltxid(&self) -> Option<Vec<u8>> {
+        Some(self.0.core.lock().unwrap_or_else(|e| e.into_inner()).ltxid.clone()).filter(|v| !v.is_empty())
     }
     pub fn config(&self) -> &Config {
         &self.0.config
@@ -728,5 +821,22 @@ impl Connection {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_proof() {
+        let d = &descriptor::parse_ezconnect("tcps://h/svc").unwrap();
+        let t = AccessToken::with_proof(" abc\n", |b| Ok(b[..5].to_vec()));
+        let now = std::time::UNIX_EPOCH + Duration::from_secs(784_111_777);
+        let p = t.present(d, "10.0.0.1:2484".parse().unwrap(), now).unwrap();
+        assert_eq!(p.text, "abc");
+        let (header, signature) = p.proof.unwrap();
+        assert_eq!(header, "date: Sun, 06 Nov 1994 08:49:37 GMT\n(request-target): svc\nhost: 10.0.0.1:2484");
+        assert_eq!(signature, "ZGF0ZTo=");
     }
 }

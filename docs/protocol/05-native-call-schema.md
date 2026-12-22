@@ -1,12 +1,14 @@
 # Native call schema
 
-Decoded from the `ttcpic`/`ttcpie` descriptor tables in `oraociei11.dll` 11.2.0.4. Each call is a
+Decoded from the `ttcpic`/`ttcpie` descriptor tables in the native client libraries: 21.9, and 11.2.0.4 for the calls that 21.9 no longer has. Each call is a
 `TTIFUN` (3) or piggyback (17) message: function code, sequence number, then these fields in order.
 
 * **scalar** fields are written inline, in the [encoding](03-ttc.md#primitives) agreed for integers. The type gives the native width.
 * **ptr** fields say whether the value is present: one byte, 1 or 0, in universal form, eight bytes in native form. The data of present **in** pointers follows the whole block, in field order.
 * **out** pointers are returned in the `TTIRPA` (8) reply, in field order. For **out array** fields the element count precedes the elements, and the matching length field is not repeated.
-* **min ver** is the negotiated TTC field version (compile capability 7) from which the field is sent. 11.2 is version 6.
+* **min ver** is the negotiated TTC field version (compile capability 7) from which the field is sent. The versions are listed in [03-ttc](03-ttc.md#field-versions).
+
+The page is generated from [`table.rs`](../../src/ttc/schema/table.rs).
 
 ## 8 (0x08) CLOSE
 
@@ -25,7 +27,7 @@ Native descriptor `piedsa`.
 | dsacid | SWORD | scalar |  |
 | dsapos | SWORD | scalar |  |
 | dsarnit | UB2 | ptr out |  |
-| dsauds | struct 380 | ptr out |  |
+| dsauds | struct 639 | ptr out |  |
 | dsanuds | SWORD | scalar |  |
 | dsarnuds | UB2 | ptr out |  |
 | dsanmb | CHR | ptr out |  |
@@ -42,6 +44,7 @@ Native descriptor `piever`.
 | vertxtl | SWORD | scalar |  |
 | vertxtr | UB2 | ptr out opt |  |
 | vernump | UB4 | ptr out opt |  |
+| verformat | UB4 | in opt | 11 |
 
 ## 67 (0x43) K2RPC
 
@@ -66,6 +69,11 @@ Native descriptor `piek2rpc`.
 | k2rpcos | CHR | ptr out opt |  |
 | k2rpcosl | SWORD | opt |  |
 | k2rpcosr | UB2 | ptr out opt |  |
+| k2rpciub4 | UB4 | ptr in opt | 8 |
+| k2rpciub4l | SWORD | opt | 8 |
+| k2rpcoub4 | UB4 | ptr out opt | 8 |
+| k2rpcoub4l | SWORD | opt | 8 |
+| k2rpcoub4r | UB2 | ptr out opt | 8 |
 
 ## 92 (0x5c) KOD
 
@@ -96,8 +104,8 @@ Native descriptor `pieal8`.
 | al8csr | SWORD | opt |  |
 | al8sqlp | CHR | ptr in opt |  |
 | al8sqll | SWORD | scalar |  |
-| al8i4 | UB4 | ptr in |  |
-| al8i4l | SWORD | scalar |  |
+| al8i4 | UB4 | ptr in opt |  |
+| al8i4l | SWORD | opt |  |
 | al8o4 | UB4 | ptr out opt array |  |
 | al8o4l | UB2 | ptr out opt |  |
 | al8pfbsz | UB4 | opt |  |
@@ -120,6 +128,16 @@ Native descriptor `pieal8`.
 | al8dnam | UB1 | ptr in opt | 5 |
 | al8dnaml | UB4 | in opt | 5 |
 | al8regid_msb | UB4 | in opt | 5 |
+| al8pidmlrc | UB8 | ptr out opt | 7 |
+| al8pidmlrcbl | UB4 | opt | 7 |
+| al8pidmlrcl | UB4 | ptr out opt | 7 |
+| al8sqlsig | UB1 | ptr in opt | 8 |
+| al8sqlsigl | UB4 | in opt | 8 |
+| al8sqlid | CHR | ptr out opt | 8 |
+| al8sqlidbl | UB4 | opt | 8 |
+| al8sqlidl | UB4 | ptr out opt | 8 |
+| al8chunkids | UB4 | ptr in opt | 9 |
+| al8chunkidsl | UB4 | opt | 9 |
 
 ## 96 (0x60) LOB_OPS
 
@@ -139,14 +157,14 @@ Native descriptor `pielob`.
 | lobops | UB4 | scalar |  |
 | lobscn | UB4 | ptr in opt |  |
 | lobscnl | SWORD | opt |  |
-| lobsoff | struct 233 | opt | 3 |
-| lobdoff | struct 233 | opt | 3 |
-| lobamt | struct 233 | ptr in out opt | 3 |
+| lobsoff | UB8 | opt | 3 |
+| lobdoff | UB8 | opt | 3 |
+| lobamt | UB8 | ptr in out opt | 3 |
 | lobsrcarr | UB1 | ptr in out opt | 4 |
 | lobsrcarrlen | SWORD | opt | 4 |
-| lobamtarr | struct 233 | ptr in opt | 4 |
+| lobamtarr | UB8 | ptr in opt | 4 |
 | lobamtarrlen | SWORD | opt | 4 |
-| lobsoffarr | struct 233 | ptr in opt | 4 |
+| lobsoffarr | UB8 | ptr in opt | 4 |
 | lobsoffarrlen | SWORD | opt | 4 |
 
 ## 98 (0x62) DESCRIBE_QUERY
@@ -160,7 +178,7 @@ Native descriptor `piedny`.
 | dnysqlp | CHR | ptr in opt |  |
 | dnysqll | SWORD | scalar |  |
 | dnysqlt | UB4 | scalar |  |
-| dnyuds | struct 380 | ptr out opt array |  |
+| dnyuds | struct 639 | ptr out opt array |  |
 | dnyrnuds | UB2 | ptr out opt |  |
 
 ## 103 (0x67) TX_START_END
@@ -307,6 +325,7 @@ Native descriptor `pieaqe`.
 | aqesdl | SWORD | opt | 4 |
 | aqecsid | UB2 | ptr in out opt | 4 |
 | aqencsid | UB2 | ptr in out opt | 4 |
+| aqepayjson | struct 119 | ptr in opt | 14 |
 
 ## 122 (0x7a) AQ_DEQUEUE
 
@@ -341,6 +360,8 @@ Native descriptor `pieaqd`.
 | aqdcdl | SWORD | opt | 1 |
 | aqdext | struct 431 | ptr in opt | 1 |
 | aqdexl | SWORD | opt | 1 |
+| aqdpayjson | struct 119 | ptr out opt | 14 |
+| aqdshr | UB4 | in opt | 16 |
 
 ## 125 (0x7d) KPN_NOTIFY
 
@@ -362,6 +383,13 @@ Native descriptor `piekpn`.
 | kpnrl | UB4 | ptr out opt | 4 |
 | kpngret | struct 585 | ptr out opt array | 5 |
 | kpngrl | UB4 | ptr out opt | 5 |
+| kpninst | struct 625 | ptr out opt array | 7 |
+| kpninstl | UB4 | ptr out opt | 7 |
+| kpngcret | struct 624 | ptr out opt array | 7 |
+| kpngcretl | UB4 | ptr out opt | 7 |
+| kpncid | CHR | ptr out opt | 7 |
+| kpncidbl | SWORD | opt | 7 |
+| kpncidl | UB2 | ptr out opt | 7 |
 
 ## 126 (0x7e) AQ_LISTEN
 
@@ -415,7 +443,7 @@ Native descriptor `piedpp`.
 | dppiparml | SWORD | opt |  |
 | dppi4 | UB4 | ptr in opt |  |
 | dppi4l | SWORD | opt |  |
-| dppuds | struct 380 | ptr out opt array |  |
+| dppuds | struct 639 | ptr out opt array |  |
 | dpprnuds | UB2 | ptr out opt |  |
 | dppoparm | struct 431 | ptr out opt array |  |
 | dppoparml | UB2 | ptr out opt |  |
@@ -475,6 +503,8 @@ Native descriptor `piecid`.
 | cidlkstk | UB4 | opt | 3 |
 | cidktgt | UB1 | ptr in opt | 3 |
 | cidlktgt | UB4 | opt | 3 |
+| ciddbop | CHR | ptr in opt | 7 |
+| ciddbopl | UB4 | opt | 7 |
 
 ## 138 (0x8a) SPFILE_PUT
 
@@ -545,8 +575,9 @@ Native descriptor `pieaqxa`.
 | aqxaqol | UB4 | ptr out opt |  |
 | aqxaqopt | SWORD | in opt |  |
 | aqxiters | UB4 | ptr in out opt |  |
+| aqxshr | UB4 | in opt | 16 |
 
-## 148 (0x94) 
+## 148 (0x94)
 
 Native descriptor `pietsm`.
 
@@ -684,6 +715,9 @@ Native descriptor `piesessget`.
 | sessgetokv | struct 431 | ptr out opt array |  |
 | sessgetokvn | UB2 | ptr out opt |  |
 | sessgetflags | UB4 | ptr out |  |
+| sessgetiflags | UB2 | in opt | 8 |
+| sessgetrettag | UB1 | ptr out opt array | 8 |
+| sessgetrettaglen | UB2 | ptr out opt | 8 |
 
 ## 163 (0xa3) SESSION_RELEASE
 
@@ -707,7 +741,7 @@ Native descriptor `piekecpp`.
 | kecpppkl | UB4 | in opt |  |
 | kecppprc | CHR | ptr in opt |  |
 | kecppprl | UB4 | in opt |  |
-| kecpptsp | struct 12 | ptr in opt |  |
+| kecpptsp | 12 | ptr in opt |  |
 | kecpptsl | UB4 | in opt |  |
 | kecpparg | struct 581 | ptr in opt |  |
 | kecppnar | UB4 | in opt |  |
@@ -740,6 +774,130 @@ Native descriptor `pieknlttcxa`.
 | knlttcxa_old_scn | UB1 | ptr in out opt |  |
 | knlttcxa_old_scnal | UB4 | opt |  |
 | knlttcxa_old_scnl | UB2 | ptr out opt |  |
+
+## 176 (0xb0) OSESSSTATE
+
+Native descriptor `piekpdssSessionStateOps`.
+
+| field | type | attributes | min ver |
+|---|---|---|---|
+| flags | UB8 | in opt |  |
+
+## 177 (0xb1) OAPPCONTREPLAY
+
+Native descriptor `piekpdxcAppContReplay`.
+
+| field | type | attributes | min ver |
+|---|---|---|---|
+| replayCtxts | struct 613 | ptr in opt |  |
+| nReplayCtxts | UB4 | in opt |  |
+| flags | UB4 | in opt |  |
+
+## 184 (0xb8) OAQENQ
+
+Native descriptor `pieaqenq`.
+
+| field | type | attributes | min ver |
+|---|---|---|---|
+| aqenqqnm | CHR | ptr in |  |
+| aqenqqnml | SWORD | in |  |
+| aqenqmsgprop | struct 462 | in opt |  |
+| aqenqopts | SWORD | in opt |  |
+| aqenqjmsprop | struct 628 | in opt |  |
+| aqenqtoid | UB1 | ptr in opt |  |
+| aqenqtoidl | SWORD | opt |  |
+| aqenqver | UB2 | in opt |  |
+| aqepay | struct 74 | ptr in opt |  |
+| aqenqraw | UB1 | ptr in opt |  |
+| aqenqrawl | UB4 | opt |  |
+| aqenqflg | SB4 | opt |  |
+| aqenqmsgid | UB1 | ptr out opt |  |
+| aqenqmsgidl | SWORD | opt |  |
+| aqenqepayjson | struct 119 | ptr in opt | 14 |
+
+## 185 (0xb9) OAQDEQ
+
+Native descriptor `pieaqdeq`.
+
+| field | type | attributes | min ver |
+|---|---|---|---|
+| aqdeqqnm | CHR | ptr in |  |
+| aqdeqqnml | SWORD | in |  |
+| aqdeqcnm | CHR | ptr in opt |  |
+| aqdeqcnml | SWORD | opt |  |
+| aqdeqsmi | UB1 | ptr in opt |  |
+| aqdeqsmil | SWORD | opt |  |
+| aqdeqcor | CHR | ptr in opt |  |
+| aqdeqcorl | SWORD | opt |  |
+| aqdeqopts | UB4 | opt |  |
+| aqdeqwait | SB4 | opt |  |
+| aqdeqcnd | CHR | ptr in opt |  |
+| aqdeqcndl | SWORD | opt |  |
+| aqdeqtoi | UB1 | ptr in opt |  |
+| aqdeqtoil | SWORD | opt |  |
+| aqdeqver | UB2 | in opt |  |
+| aqdeqmp | struct 462 | ptr out opt array |  |
+| aqdeqmpl | UB2 | ptr out opt |  |
+| aqdeqpay | struct 74 | ptr out opt |  |
+| aqdeqmsi | UB1 | ptr out opt |  |
+| aqdeqmsil | SWORD | opt |  |
+| aqdeqflg | UB4 | opt |  |
+| aqdeqrpay | UB1 | ptr out opt array |  |
+| aqdeqrpayl | UB4 | ptr out opt |  |
+| aqdeqjmsprop | struct 628 | ptr out opt array |  |
+| aqdeqjmspropl | UB2 | ptr out opt |  |
+| aqdeqpayjson | struct 119 | ptr out opt | 14 |
+| aqdeqshr | UB4 | in opt | 16 |
+
+## 186 (0xba) OAQEMNDEQ
+
+Native descriptor `piekpdnrdeq`.
+
+| field | type | attributes | min ver |
+|---|---|---|---|
+| kpdnrdeqcid | CHR | ptr in |  |
+| kpdnrdeqcidl | SWORD | in |  |
+| kpdnrdeqop | UB1 | in |  |
+| kpdnrdeqack | struct 630 | ptr in |  |
+| kpdnrdeqackl | UB4 | in opt |  |
+
+## 189 (0xbd) OCHUNKCTL
+
+Native descriptor `piekpdxshChunkCtl`.
+
+| field | type | attributes | min ver |
+|---|---|---|---|
+| type | UB4 | scalar |  |
+| fn | CHR | ptr in opt |  |
+| fnl | UB4 | scalar |  |
+| dfn | CHR | ptr in opt |  |
+| dfnl | UB4 | scalar |  |
+| flags | UB4 | opt |  |
+| chunk | UB4 | opt |  |
+
+## 190 (0xbe) OCHUNKINFO
+
+Native descriptor `piekpdxshChunkInfo`.
+
+| field | type | attributes | min ver |
+|---|---|---|---|
+| key | CHR | ptr in opt |  |
+| keyl | UB4 | opt |  |
+| chunkName | CHR | ptr in opt |  |
+| chunkNamel | UB4 | opt |  |
+| sgKey | CHR | ptr in opt |  |
+| sgKeyl | UB4 | opt |  |
+| flags | UB4 | opt |  |
+
+## 191 (0xbf) OCLFEATURES
+
+Native descriptor `piekpdxft`.
+
+| field | type | attributes | min ver |
+|---|---|---|---|
+| kpdxftval | CHR | ptr in |  |
+| kpdxftvall | UB4 | in |  |
+| kpdxftflg | UB8 | in opt |  |
 
 # Nested structures
 
@@ -782,22 +940,6 @@ Native descriptor `pieknlttcxa`.
 | aqie2l | SWORD | scalar |  |
 | aqissn | UB1 | array |  |
 | aqilss | SWORD | scalar |  |
-
-## struct 380 `pieuds`
-
-| field | type | attributes | min ver |
-|---|---|---|---|
-| udsoac | KVAL | scalar |  |
-| udsnul | UB1 | scalar |  |
-| udscnl | UB1 | scalar |  |
-| udscolnm | CHR | array |  |
-| udscolnl | UB1 | scalar |  |
-| udssnm | CHR | array |  |
-| udssnl | UB4 | scalar |  |
-| udstnm | CHR | array |  |
-| udstnl | UB4 | scalar |  |
-| udskpos | UB2 | scalar | 3 |
-| udsflg | UB4 | scalar | 6 |
 
 ## struct 407 `piekval`
 
@@ -843,6 +985,8 @@ Native descriptor `pieknlttcxa`.
 |---|---|---|---|
 | subprgs_kpcdsk | struct 458 | array |  |
 | subprgl_kpcdsk | UB1 | scalar |  |
+| types_kpcdsk | struct 458 | array | 7 |
+| typesl_kpcdsk | UB2 | scalar | 7 |
 
 ## struct 423 `piedsyy`
 
@@ -902,6 +1046,13 @@ Native descriptor `pieknlttcxa`.
 | xsqlnml_kpcdsc | UB2 | scalar | 2 |
 | flags_kpcdsc | UB2 | scalar | 3 |
 | binxml_kpcdsc | UB1 | scalar | 5 |
+| dim_name_kpcdsc | CHR | array | 8 |
+| dim_namel_kpcdsc | UB2 | scalar | 8 |
+| hr_name_kpcdsc | CHR | array | 8 |
+| hr_namel_kpcdsc | UB2 | scalar | 8 |
+| role_kpcdsc | CHR | array | 8 |
+| rolel_kpcdsc | UB2 | scalar | 8 |
+| xmlprops_kpcdsc | UB4 | scalar | 14 |
 
 ## struct 426 `piedsya`
 
@@ -982,7 +1133,7 @@ Native descriptor `pieknlttcxa`.
 | kpdnrgrptyp | UB1 | scalar | 5 |
 | kpdnrgrpstatim | struct 181 | array | 5 |
 | kpdnrgrprepcnt | SB4 | scalar | 5 |
-| kpdnrregid | struct 233 | scalar | 5 |
+| kpdnrregid | UB8 | scalar | 5 |
 
 ## struct 456 `piedsyd`
 
@@ -1058,6 +1209,10 @@ Native descriptor `pieknlttcxa`.
 | vtl_kpcds | UB1 | scalar | 3 |
 | nv_kpcds | struct 0 | array | 3 |
 | nvl_kpcds | UB1 | scalar | 3 |
+| hier_kpcds | struct 0 | array | 8 |
+| hier_len_kpcds | UB1 | scalar | 8 |
+| hr_cube_kpcds | struct 0 | array | 8 |
+| hr_cube_len_kpcds | UB1 | scalar | 8 |
 
 ## struct 459 `piedsyh`
 
@@ -1108,6 +1263,7 @@ Native descriptor `pieknlttcxa`.
 | tabenc_kpcdst | struct 539 | array | 4 |
 | tabencl_kpcdst | UB1 | scalar | 4 |
 | binxml_kpcdst | UB1 | scalar | 5 |
+| xmlprops_kpcdst | UB4 | scalar | 14 |
 
 ## struct 461 `piedsyv`
 
@@ -1133,6 +1289,7 @@ Native descriptor `pieknlttcxa`.
 | xsqlnm_kpcdsv | CHR | array | 2 |
 | xsqlnml_kpcdsv | UB2 | scalar | 2 |
 | binxml_kpcdsv | UB1 | scalar | 5 |
+| xmlprops_kpcdsv | UB4 | scalar | 14 |
 
 ## struct 462 `pieaqm`
 
@@ -1147,7 +1304,7 @@ Native descriptor `pieknlttcxa`.
 | aqmeqn | CHR | array |  |
 | aqmeql | SWORD | scalar |  |
 | aqmsta | SB4 | scalar |  |
-| aqmeqt | struct 12 | array |  |
+| aqmeqt | 12 | array |  |
 | aqmetl | SWORD | scalar |  |
 | aqmeti | CHR | array | 3 |
 | aqmetil | SWORD | scalar | 3 |
@@ -1158,6 +1315,7 @@ Native descriptor `pieknlttcxa`.
 | aqmcsn | UB4 | scalar | 3 |
 | aqmdsn | UB4 | scalar | 3 |
 | aqmflg | UB4 | scalar | 4 |
+| aqmshr | UB4 | scalar | 16 |
 
 ## struct 496 `pieaqo`
 
@@ -1232,4 +1390,65 @@ Native descriptor `pieknlttcxa`.
 
 | field | type | attributes | min ver |
 |---|---|---|---|
-| kpngnregid | struct 233 | scalar | 5 |
+| kpngnregid | UB8 | scalar | 5 |
+| kpngnnos | CHR | array | 7 |
+| kpngnnosl | SWORD | scalar | 7 |
+
+## struct 613 `piekptUB1Array`
+
+| field | type | attributes | min ver |
+|---|---|---|---|
+| bytes_kptUB1Array | UB1 | array |  |
+| len_kptUB1Array | UB4 | scalar |  |
+
+## struct 624 `piekpdnrgnc`
+
+| field | type | attributes | min ver |
+|---|---|---|---|
+| kpdnrgnclsn | CHR | array |  |
+| kpdnrgnclsnl | UB4 | scalar |  |
+
+## struct 625 `piekpdnrri`
+
+| field | type | attributes | min ver |
+|---|---|---|---|
+| kpdnrrinm | CHR | array |  |
+| kpdnrrinml | UB4 | scalar |  |
+
+## struct 628 `pieaqjms`
+
+| field | type | attributes | min ver |
+|---|---|---|---|
+| aqjmshdrpcnt | UB4 | scalar |  |
+| aqjmshdrprop | CHR | array |  |
+| aqjmslhdrprop | SWORD | scalar |  |
+| aqjmsusrprpcnt | UB4 | scalar |  |
+| aqjmsuserprop | CHR | array |  |
+| aqjmsluserprop | SWORD | scalar |  |
+| aqjmsflags | UB2 | scalar |  |
+
+## struct 630 `piekpdnrack`
+
+| field | type | attributes | min ver |
+|---|---|---|---|
+| kpdnrackque | CHR | array |  |
+| kpdnrackquel | UB4 | scalar |  |
+| kpdnrackregid | UB8 | scalar |  |
+| kpdnrackmid | UB1 | array |  |
+| kpdnrackmidl | UB4 | scalar |  |
+
+## struct 639 `pieuds`
+
+| field | type | attributes | min ver |
+|---|---|---|---|
+| udsoac | KVAL | scalar |  |
+| udsnul | UB1 | scalar |  |
+| udscnl | UB1 | scalar |  |
+| udscolnm | CHR | array |  |
+| udscolnl | UB4 | scalar |  |
+| udssnm | CHR | array |  |
+| udssnl | UB4 | scalar |  |
+| udstnm | CHR | array |  |
+| udstnl | UB4 | scalar |  |
+| udskpos | UB2 | scalar |  |
+| udsflg | UB4 | scalar |  |

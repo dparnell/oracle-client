@@ -160,6 +160,10 @@ fn write_data(w: &mut Writer, d: &[u8]) {
         w.u8(d.len() as u8).raw(d);
         return;
     }
+    if w.wire().big_chunks {
+        w.clr(d);
+        return;
+    }
     w.u8(0xfe);
     for c in d.chunks(252) {
         w.u8(c.len() as u8).raw(c);

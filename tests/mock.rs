@@ -14,12 +14,12 @@ use std::time::Duration;
 use oraclient::aq::{DequeueOptions, EnqueueOptions, Message};
 use oraclient::auth;
 use oraclient::direct::DirectOptions;
-use oraclient::net::{encode_packet, packet, read_packet};
+use oraclient::net::{encode_large_packet, encode_packet, packet, read_large_packet, read_packet, Packet};
 use oraclient::pool::{PoolConfig, WhenBusy};
 use oraclient::ttc::caps::server_protocol_reply;
-use oraclient::ttc::codec::{Encoded, Read, Slice, Writer};
+use oraclient::ttc::codec::{Encoded, Read, Slice, Wire, Writer};
 use oraclient::txn::{Prepared, XaOptions, XaStart, Xid};
-use oraclient::{Bind, Config, Connection, Encoding, Error, Number, SqlType, Value};
+use oraclient::{Bind, Config, Connection, Encoding, Error, Json, Number, SqlType, Value};
 
 const SDU: usize = 8192;
 
@@ -35,10 +35,22 @@ type Log = Arc<Mutex<Vec<Vec<u8>>>>;
 thread_local! {
     /// What the mock server of the running test agrees to.
     static ENCODING: Cell<Encoding> = const { Cell::new(Encoding::Universal) };
+    /// Behaves like a 21c server instead of 11.2: field version 16, protocol version 318 with 32-bit
+    /// packet lengths, and long values in chunks of more than 255 bytes.
+    static MODERN: Cell<bool> = const { Cell::new(false) };
 }
 
+fn wire() -> Wire {
+    Wire { encoding: ENCODING.get(), big_chunks: MODERN.get() }
+}
 fn writer() -> Writer {
-    Writer::with(ENCODING.get())
+    Writer::with(wire())
+}
+fn read_one(s: &mut TcpStream) -> std::io::Result<Packet> {
+    if MODERN.get() { read_large_packet(s) } else { read_packet(s) }
+}
+fn encode_one(kind: u8, body: &[u8]) -> Vec<u8> {
+    if MODERN.get() { encode_large_packet(kind, 0, body) } else { encode_packet(kind, 0, body) }
 }
 
 /// Makes a test of each function for each encoding.
@@ -56,7 +68,7 @@ macro_rules! in_both_encodings {
 fn read_message(s: &mut TcpStream) -> Option<Vec<u8>> {
     let mut m = vec![];
     loop {
-        let p = read_packet(s).ok()?;
+        let p = read_one(s).ok()?;
         assert_eq!(p.kind, packet::DATA);
         // End-of-file flag.
         if p.body[1] & 0x40 != 0 {
@@ -71,7 +83,7 @@ fn read_message(s: &mut TcpStream) -> Option<Vec<u8>> {
 
 fn send(s: &mut TcpStream, m: &[u8]) {
     for part in m.chunks(SDU - 10) {
-        s.write_all(&encode_packet(packet::DATA, 0, &[&[0, 0], part].concat())).unwrap();
+        s.write_all(&encode_one(packet::DATA, &[&[0, 0], part].concat())).unwrap();
     }
 }
 
@@ -86,6 +98,9 @@ fn end(code: u32, rows: u64, cursor: u16, transaction: bool, text: &str) -> Vec<
     w.raw(&[0; 6]);
     w.ub4(0).ub2(0).u8(0).ub4(0).ub2(0);
     w.sb4(0).u8(0).u8(0).ub2(0).ub4(0).ub2(0).ub4(0).ub4(0).ub4(0);
+    if MODERN.get() {
+        w.ub4(code).ub8(rows).ub4(0).ub4(0);
+    }
     if code != 0 {
         w.clr(text.as_bytes());
     }
@@ -109,7 +124,7 @@ fn auth_reply(kv: &[(&str, &[u8], u32)]) -> Vec<u8> {
 /// Extracts a value from the key/value list of an authentication request.
 fn auth_value(m: &[u8], key: &str) -> Vec<u8> {
     let at = m.windows(key.len()).position(|w| w == key.as_bytes()).unwrap_or_else(|| panic!("no {key}"));
-    Encoded(Slice(&m[at + key.len()..]), ENCODING.get()).dalc().unwrap()
+    Encoded(Slice(&m[at + key.len()..]), wire()).dalc().unwrap()
 }
 
 fn serve(mut s: TcpStream, verifier: u32, mut script: VecDeque<Step>, log: Log) {
@@ -117,8 +132,13 @@ fn serve(mut s: TcpStream, verifier: u32, mut script: VecDeque<Step>, log: Log) 
     s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     assert_eq!(read_packet(&mut s).unwrap().kind, packet::CONNECT);
     let mut b = vec![];
-    for v in [314u16, 1, SDU as u16, 32767, 1, 0, 24, 0x400] {
+    let modern = MODERN.get();
+    for v in [if modern { 318u16 } else { 314 }, 1, SDU as u16, 32767, 1, 0, 24, 0x400] {
         b.extend_from_slice(&v.to_be_bytes());
+    }
+    if modern {
+        b.extend([0; 8]);
+        b.extend([SDU as u32, 1 << 20].iter().flat_map(|v| v.to_be_bytes()));
     }
     s.write_all(&encode_packet(packet::ACCEPT, 0, &b)).unwrap();
 
@@ -126,6 +146,10 @@ fn serve(mut s: TcpStream, verifier: u32, mut script: VecDeque<Step>, log: Log) 
     compile[7] = 6;
     compile[15] = 1;
     compile[27] = 1;
+    if modern {
+        compile[7] = 16;
+        compile[37] = 0x30;
+    }
     assert_eq!(read_message(&mut s).unwrap()[0], 1);
     send(&mut s, &server_protocol_reply(&compile, &[2, 0]));
     assert_eq!(read_message(&mut s).unwrap()[0], 2);
@@ -180,9 +204,9 @@ fn serve(mut s: TcpStream, verifier: u32, mut script: VecDeque<Step>, log: Log) 
             Step::Break(op, partial, reply) => {
                 assert!(is_call(&m, op));
                 send(&mut s, &partial);
-                s.write_all(&encode_packet(packet::MARKER, 0, &[1, 0, 1])).unwrap();
-                s.write_all(&encode_packet(packet::MARKER, 0, &[1, 0, 2])).unwrap();
-                let p = read_packet(&mut s).unwrap();
+                s.write_all(&encode_one(packet::MARKER, &[1, 0, 1])).unwrap();
+                s.write_all(&encode_one(packet::MARKER, &[1, 0, 2])).unwrap();
+                let p = read_one(&mut s).unwrap();
                 assert_eq!((p.kind, &p.body[..]), (packet::MARKER, &[1, 0, 2][..]));
                 send(&mut s, &reply);
             }
@@ -204,7 +228,7 @@ impl Mock {
         let mut config = Config::new("scott", "tiger", &format!("//127.0.0.1:{}/svc", l.local_addr().unwrap().port()));
         config.call_timeout = Some(Duration::from_secs(10));
         config.encoding = ENCODING.get();
-        let encoding = config.encoding;
+        let (encoding, modern) = (config.encoding, MODERN.get());
         let log = Log::default();
         let count = scripts.len();
         let scripts = Arc::new(Mutex::new(scripts.into_iter()));
@@ -213,6 +237,7 @@ impl Mock {
                 let (l, log, scripts) = (l.try_clone().unwrap(), log.clone(), scripts.clone());
                 std::thread::spawn(move || {
                     ENCODING.set(encoding);
+                    MODERN.set(modern);
                     // The lock gives the first connection the first script.
                     let (stream, script) = {
                         let mut scripts = scripts.lock().unwrap();
@@ -239,12 +264,21 @@ impl Mock {
 }
 
 fn oac(w: &mut Writer, dty: u8, size: u32, form: u8) {
-    w.u8(dty).u8(3).u8(0).u8(0).ub4(size).ub4(0).ub4(0).ub4(0).ub2(0).ub2(if form == 0 { 0 } else { 873 }).u8(form).ub4(size);
+    w.u8(dty).u8(3).u8(0).u8(0).ub4(size).ub4(0);
+    if MODERN.get() { w.ub8(0) } else { w.ub4(0) };
+    w.ub4(0).ub2(0).ub2(if form == 0 { 0 } else { 873 }).u8(form).ub4(size);
+    if MODERN.get() {
+        w.ub4(0);
+    }
 }
 
 fn describe(columns: &[(&str, u8, u32, u8)]) -> Vec<u8> {
+    [vec![16, 0], describe_body(columns)].concat()
+}
+
+fn describe_body(columns: &[(&str, u8, u32, u8)]) -> Vec<u8> {
     let mut w = writer();
-    w.u8(16).u8(0).ub4(100).ub4(columns.len() as u32).u8(0);
+    w.ub4(100).ub4(columns.len() as u32).u8(0);
     for (name, dty, size, form) in columns {
         oac(&mut w, *dty, *size, *form);
         w.u8(1).u8(0).dalc(name.as_bytes()).dalc(&[]).dalc(&[]).ub2(0).ub4(0);
@@ -278,7 +312,7 @@ fn logon_with_every_verifier() {
         let c = m.config.connect().unwrap_or_else(|e| panic!("verifier {v:#x}: {e}"));
         assert_eq!(c.server_version(), [11, 2, 0, 4, 0]);
         assert_eq!(c.session_id(), Some((77, 5)));
-        assert_eq!(c.protocol_version(), 6);
+        assert_eq!(c.protocol_version(), if MODERN.get() { 16 } else { 6 });
         drop(c);
         m.finish();
     }
@@ -514,7 +548,75 @@ fn lob_prefetch_then_server_reads() {
     m.finish();
 }
 
+/// JSON in a row and as a bind, with a value that needs several chunks.
+fn json_type() {
+    MODERN.set(true);
+    let v = Json::object([("k", Json::from("é".repeat(40_000))), ("n", Json::from(vec![1, 2]))]);
+    let image = v.to_oson().unwrap();
+    let mut locator = [0u8; 40];
+    locator[1] = 38;
+    let first = [describe(&[("J", 119, 4000, 0)]), end(0, 0, 5, false, "")].concat();
+    let cell = writer().u8(7).ub4(40).ub8(image.len() as u64).ub4(8060).clr(&image).clr(&locator).buf.clone();
+    let rows = [row_header(6), cell, writer().u8(7).ub4(0).buf.clone(), end(1403, 2, 5, false, "ORA-01403")].concat();
+    let (m, c) = Mock::connect(vec![Step::Call(EXECUTE, first), Step::Call(EXECUTE, rows), Step::Call(EXECUTE, end(0, 1, 6, false, ""))]);
+    assert_eq!(c.protocol_version(), 16);
+    let got: Vec<Option<Json>> = c.query("select j from t", &()).unwrap().map(|r| r.unwrap().get(0).unwrap()).collect();
+    assert_eq!(got, [Some(v.clone()), None]);
+    c.execute("insert into t values (:1)", &[&v]).unwrap();
+    // The value follows a locator with its length.
+    let sent = writer().clr(&image).buf.clone();
+    let at = m.request(2).windows(sent.len()).position(|w| w == sent).expect("image");
+    let r = m.request(2);
+    assert_eq!(r[at - 40..at - 30], [0, 38, 0, 4, 0x61, 8, 0, 0, 0, 1]);
+    assert_eq!(r[at - 30..at - 22], (image.len() as u64).to_be_bytes());
+    drop(c);
+    m.finish();
+}
+
+fn implicit_results() {
+    MODERN.set(true);
+    let mut w = writer();
+    w.u8(27).ub4(2);
+    for (name, id) in [("A", 7), ("B", 8)] {
+        w.ub2(0).raw(&describe_body(&[(name, 2, 22, 0)])).ub4(id);
+    }
+    let rows = |n| [row_header(6), row(&[&num(n)]), end(1403, 1, 7, false, "ORA-01403")].concat();
+    let (m, c) = Mock::connect(vec![Step::Call(EXECUTE, [w.buf.clone(), end(0, 1, 3, false, "")].concat()), Step::Call(EXECUTE, rows(1)), Step::Call(EXECUTE, rows(2))]);
+    let r = c.execute("begin p; end;", &()).unwrap();
+    assert_eq!(r.results.len(), 2);
+    let got: Vec<i32> = r.results.iter().flat_map(|c| c.rows()).map(|r| r.unwrap().get(0).unwrap()).collect();
+    assert_eq!(got, [1, 2]);
+    drop((r, c));
+    m.finish();
+}
+
+fn booleans() {
+    MODERN.set(true);
+    let value = |b: &[u8], ind| writer().raw(b).ub2(ind).buf.clone();
+    let reply = [row_header(11), vec![32, 16, 16], vec![7], value(&[2, 1, 1], 0), value(&[0xfd, 1], 0xffff), end(0, 1, 3, false, "")].concat();
+    let (m, c) = Mock::connect(vec![Step::Call(EXECUTE, reply)]);
+    let r = c.execute("begin p(:1, :2, :3); end;", &(Bind::typed(false, SqlType::Boolean), Bind::out(SqlType::Boolean), Bind::out(SqlType::Boolean))).unwrap();
+    assert_eq!((r.out::<Option<bool>>(1).unwrap(), r.out::<Option<bool>>(2).unwrap()), (Some(true), None));
+    assert!(m.request(0).ends_with(&[7, 1, 0, 0xfd, 1, 0xfd, 1]) || m.request(0).ends_with(&[7, 1, 0]), "{:02x?}", &m.request(0)[m.request(0).len() - 12..]);
+    drop(c);
+    m.finish();
+}
+
+/// The conversations that also have to work with a newer server.
+fn modern_server() {
+    MODERN.set(true);
+    logon_with_every_verifier();
+    wrong_password_is_reported();
+    query_with_compressed_rows_and_several_fetches();
+    a_break_inside_a_reply_recovers();
+    large_messages_span_packets_both_ways();
+}
+
 in_both_encodings! {
+    json_type
+    implicit_results
+    booleans
+    modern_server
     logon_with_every_verifier
     wrong_password_is_reported
     query_with_compressed_rows_and_several_fetches
