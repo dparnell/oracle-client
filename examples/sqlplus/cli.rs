@@ -190,7 +190,7 @@ impl SqlPlus {
             match outcome {
                 Ok(()) => {
                     if let (false, Some(s)) = (self.silent, &self.session) {
-                        let banner = s.connection.server_banner().unwrap_or_default();
+                        let banner = s.banner.clone();
                         self.out.message(&format!("\nConnected to:\n{banner}\n"));
                     }
                     self.after_connecting();

@@ -6,7 +6,7 @@
 use std::time::{Duration, Instant};
 
 use oraclient::aq::{Agent, Delivery, DequeueOptions, EnqueueOptions, Message, Visibility};
-use oraclient::describe::Detail;
+use oraclient::describe::{Detail, MethodKind};
 use oraclient::direct::DirectOptions;
 use oraclient::notify::{operation, Event, EventKind, SubscribeOptions};
 use oraclient::pool::{Acquire, PoolConfig};
@@ -368,6 +368,9 @@ fn object_types_and_collections() {
 #[test]
 fn xml_values() {
     let c = connect!();
+    let items = c.query("select column_value from xmltable('for $i in (1, 2) return <a>{$i}</a>')", &()).unwrap();
+    let items: Vec<String> = items.map(|r| r.unwrap().get(0).unwrap()).collect();
+    assert_eq!(items, ["<a>1</a>", "<a>2</a>"]);
     let row = c.query_row("select xmltype('<a><b>1</b></a>') from dual", &()).unwrap().unwrap();
     assert!(row.get::<String>(0).unwrap().replace(['\n', ' '], "").contains("<a><b>1</b></a>"), "{:?}", row.values());
 }
@@ -628,6 +631,14 @@ fn describe_objects() {
     assert_eq!((columns.len(), temporary, columns[0].nullable, columns[1].length, columns[2].scale), (3, false, false, 30, Some(2)));
     let Detail::Package(p) = c.describe("dbms_lob.getlength").unwrap().detail else { panic!() };
     assert_eq!((p.len(), p[0].arguments[0].name.as_str()), (3, ""));
+    // Without arguments, which ALL_ARGUMENTS does not list since 18c.
+    let Detail::Package(p) = c.describe("dbms_output.disable").unwrap().detail else { panic!() };
+    assert_eq!((p.len(), p[0].name.as_str(), p[0].arguments.len()), (1, "DISABLE", 0));
+    let Detail::Type { methods, .. } = c.describe("sys.xmltype").unwrap().detail else { panic!() };
+    let method = |name: &str| methods.iter().find(|m| m.subprogram.name == name).unwrap();
+    assert_eq!(method("XMLTYPE").kind, MethodKind::Constructor);
+    let text = method("GETSTRINGVAL");
+    assert_eq!((text.kind, text.subprogram.arguments[0].data_type.as_str()), (MethodKind::Member, "VARCHAR2"));
     assert!(c.describe("oraclient_nowhere").is_err());
     let cols = c.prepare("select * from oraclient_desc").describe().unwrap();
     assert_eq!((cols[0].precision, cols[0].nullable, cols[1].char_size, cols[2].scale), (5, false, 30, 2));

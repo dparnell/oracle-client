@@ -364,7 +364,7 @@ mod tests {
                 TitleValue::Text(name.to_uppercase())
             }
         };
-        t.render(&TitleValues { page: 7, line_size: 20, variable: &variable }, Some("Tue Dec 22"), "", Some('|'))
+        t.on_page(&TitleValues { page: 7, line_size: 20, variable: &variable }, Some("Tue Dec 22".into()), "", Some('|')).text(20)
     }
 
     #[test]
@@ -374,7 +374,7 @@ mod tests {
 
     #[test]
     fn clauses() {
-        assert_eq!(render("left 'a' center 'mid' right 'z'"), ["a       mid        z"]);
+        assert_eq!(render("left 'a' center 'mid' right 'z'"), ["a        mid       z"]);
         assert_eq!(render("skip 1 col 3 'x' tab 2 y skip 2 format 99 sql.pno"), ["", "  x  Y", "", "  7"]);
         assert_eq!(render("right 'n:' format 99 sql.pno"), ["               n:  7"]);
     }

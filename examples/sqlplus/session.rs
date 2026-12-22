@@ -267,7 +267,7 @@ impl SqlPlus {
         let result = session.connection.commit().and_then(|()| session.connection.close());
         let trouble = if result.is_err() { " (with complications)" } else { "" };
         if !self.silent {
-            let banner = session.connection.server_banner().unwrap_or_default();
+            let banner = session.banner;
             self.out.message(&format!("Disconnected from {banner}{trouble}"));
         }
         self.disabled.clear();

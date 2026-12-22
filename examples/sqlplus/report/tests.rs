@@ -96,6 +96,30 @@ rows                           4",
 }
 
 #[test]
+fn skipped_lines_continue_on_the_next_page() {
+    check(
+        "set pagesize 5\nset heading off\nset newpage none\nttitle left '--'\nbreak on deptno skip 3",
+        "--
+        10 CLARK            2450
+           KING             5000
+
+
+--
+
+        20 SMITH             800
+           FORD
+
+--
+
+
+        30 MARTIN           1250
+
+
+",
+    );
+}
+
+#[test]
 fn formats_and_wrapping() {
     check(
         "col sal heading 'Monthly|salary' format $9,999.00\ncol ename format a3\ncol deptno noprint\nset pagesize 50\nset recsep off",

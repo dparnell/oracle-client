@@ -376,20 +376,17 @@ impl Report {
     fn end_groups(&mut self, app: &mut SqlPlus, outermost: usize, last: bool) -> Outcome {
         for i in (outermost..self.groups.len()).rev() {
             self.computed_lines(app, i)?;
-            let (page, skip) = (self.groups[i].spec.page, self.groups[i].spec.skip);
-            if page && !last {
-                app.page.ended = true;
-            } else if !page && !app.out.has_tables() {
-                for _ in 0..skip {
-                    if app.settings.page_size > 0 && app.page.left <= self.reserved(app) {
-                        // The rest is not carried over to the next page, unless computed lines follow.
-                        if !last || self.groups[..i].iter().all(|g| g.computes.is_empty()) {
-                            break;
-                        }
-                        self.start_page(app)?;
-                    }
-                    app.out.line("");
-                    app.page.left -= 1;
+            // At the end nothing starts a page unless computed lines follow.
+            let continues = !last || self.groups[..i].iter().any(|g| !g.computes.is_empty());
+            if self.groups[i].spec.page {
+                app.page.ended = continues;
+            } else if !app.out.has_tables() {
+                let skip = self.groups[i].spec.skip;
+                if continues {
+                    (0..skip).try_for_each(|_| self.print_line(app, ""))?;
+                } else if !self.is_page_full(app) {
+                    app.out.blank_lines(skip as usize);
+                    app.page.count(i64::from(skip));
                 }
             }
         }
@@ -440,7 +437,8 @@ impl Report {
                     Some((label, *column, values))
                 })
                 .collect();
-            if let (Some(i), Some((label, ..))) = (label_column, selected.last()) {
+            let shown = selected.iter().rfind(|(.., values)| values.result(function).is_some());
+            if let (Some(i), Some((label, ..))) = (label_column, shown) {
                 let width = self.layouts[i].width;
                 cells[i] = vec![format!("{:<width$}", label.chars().take(width).collect::<String>())];
             }
@@ -488,10 +486,14 @@ impl Report {
 
     /// Starts a page if nothing more fits.
     fn ensure_page(&mut self, app: &mut SqlPlus) -> Outcome {
-        if app.settings.page_size > 0 && (app.page.ended || app.page.left <= self.reserved(app)) {
+        if self.is_page_full(app) {
             self.start_page(app)?;
         }
         Ok(())
+    }
+
+    fn is_page_full(&self, app: &SqlPlus) -> bool {
+        app.settings.page_size > 0 && (app.page.ended || app.page.left <= self.reserved(app))
     }
 
     fn print_line(&mut self, app: &mut SqlPlus, line: &str) -> Outcome {
@@ -680,11 +682,7 @@ impl Report {
                 _ => format!("<{tag}>"),
             });
             let separator = if tag == "th" { "\n<br>\n" } else { "\n" };
-            let text = cells[i]
-                .iter()
-                .map(|l| l.trim_end())
-                .collect::<Vec<_>>()
-                .join(separator);
+            let text = cells[i].iter().map(|l| l.trim_end()).collect::<Vec<_>>().join(separator);
             let map = layout.entity_map.unwrap_or(app.settings.markup.entity_map);
             let text = if text.trim().is_empty() {
                 "&nbsp;".into()
