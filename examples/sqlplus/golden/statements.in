@@ -1,0 +1,64 @@
+#prompt sharp
+prompt a -
+b -
+c
+set constraints all deferred;
+set role none;
+set transaction read only;
+commit
+commit;
+commit work
+commit foo
+rollback
+rollback;
+savepoint x
+savepoint x;
+grant a to b;
+explain plan for select 1 from dual;
+with x as (select 1 from dual) select * from x;
+truncate table x;
+purge recyclebin;
+declare
+ x number;
+begin
+ null;
+end;
+.
+l
+call foo();
+( select 1 from dual );
+lock table x;
+create or replace procedure p as begin null; end;
+/
+create or replace trigger foo
+x;
+.
+l
+create or replace and compile java source named x as
+foo;
+.
+l
+create type foo as object (a number);
+.
+l
+select 1 -- foo;
+from dual;
+select 1 from dual; -- foo
+select 1 from dual /
+.
+l
+select 'a
+;
+b' from dual;
+l
+select 1 from dual /* a
+;
+*/
+/
+l
+insert into x values (1)
+
+update x set
+.
+l
+exit 3

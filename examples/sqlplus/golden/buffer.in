@@ -1,0 +1,149 @@
+prompt a & b
+prompt a &
+prompt a & b && c
+prompt a &. b
+def x = 1
+prompt &x..&x.&x
+prompt &&x &x_y
+no
+prompt &9
+nine
+prompt "&x" '&x'
+select 1
+from dual
+;
+l
+l1
+l2 3
+list1
+l*
+l 1*
+i text
+l
+c.1.2
+l
+C/FROM/to
+l1
+(foo
+bar)
+.
+l
+c/o...r/X
+l
+c/...X/Y
+l
+c/Y.../Z/
+l
+c/Z/a/b/
+l
+c/x
+c;a;b
+l
+del l
+del 1 last
+l
+exec
+exec null;
+execute
+print
+select 1; select 2;
+l
+select 1;;
+l
+select 1 ;
+l
+select
+.
+l
+
+begin null; end;
+
+.
+l
+create view v as
+select 1 from dual;
+create table t (
+.
+l
+create or   replace   function f return
+x;
+.
+l
+create
+function f
+x;
+.
+l
+create or replace and resolve java class
+x;
+.
+l
+create or replace force view v as
+x;
+l
+/* comment */ select 1
+from dual;
+l
+/*+ hint */
+-- c1
+select 1 -
+from dual -
+;
+l
+  select 5
+  from dual;
+l
+select 1
+#prompt inline
+from dual;
+l
+select 1
+rem not comment
+
+l
+set sqlblanklines on
+select 1
+
+from dual;
+l
+set sqlblanklines off
+set sqlterminator !
+select 1;
+from dual!
+l
+set sqlterminator ;
+set cmdsep on
+prompt a; prompt b
+show lines; show pages
+set cmdsep off
+set sqlcase upper
+select 'a' from "x";
+l
+prompt aBc
+set sqlcase mixed
+set blockterminator !
+select 1
+.
+!
+l
+set blockterminator .
+set sqlprefix ^
+select 1
+^prompt here
+.
+set sqlprefix #
+begin
+null;
+;
+.
+l
+with x as (
+select 1)
+;
+l
+exec -
+null
+show long longc
+sho linesi
+show Lines
+SHOW all foo

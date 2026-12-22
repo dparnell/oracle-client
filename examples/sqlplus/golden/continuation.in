@@ -1,0 +1,77 @@
+begin
+-- ----
+null; --
+end;
+.
+l
+select 1 --
+from dual
+.
+l
+select 1 -   
+from dual
+.
+l
+-- foo -
+prompt x
+rem foo -
+prompt y
+prompt a--
+b
+prompt a -
+prompt z
+begin
+/
+begin
+null;
+end;
+
+select 1
+from dual
+/
+commit
+/
+begin
+null
+!
+.
+l
+select 1
+!
+.
+l
+#
+prompt after
+clear buffer
+i
+foo
+
+l
+del
+a x
+input y
+l
+2
+del 1
+l
+create type body x as
+y;
+.
+l
+create public synonym x for y;
+create or replace public synonym x for y;
+create library l as 'x';
+/
+create java class using bfile (x, 'y');
+create or replace noneditionable procedure x as
+a;
+.
+l
+<<lab>>
+begin
+x;
+end;
+.
+l
+clear buffer
+prompt done

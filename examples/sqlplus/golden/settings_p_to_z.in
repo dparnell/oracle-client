@@ -1,0 +1,678 @@
+prompt [set linesize]
+set linesize
+show linesize
+prompt [set linesize 0]
+set linesize 0
+show linesize
+prompt [set linesize 1]
+set linesize 1
+show linesize
+prompt [set linesize 32767]
+set linesize 32767
+show linesize
+prompt [set linesize 32768]
+set linesize 32768
+show linesize
+prompt [set linesize x]
+set linesize x
+show linesize
+prompt [set linesize 80]
+set linesize 80
+show linesize
+prompt [set linesize -5]
+set linesize -5
+show linesize
+prompt [set linesize 8.5]
+set linesize 8.5
+show linesize
+prompt [set loboffset]
+set loboffset
+show loboffset
+prompt [set loboffset 0]
+set loboffset 0
+show loboffset
+prompt [set loboffset 5]
+set loboffset 5
+show loboffset
+prompt [set loboffset x]
+set loboffset x
+show loboffset
+prompt [set loboffset 1]
+set loboffset 1
+show loboffset
+prompt [set logsource]
+set logsource
+show logsource
+prompt [set logsource foo]
+set logsource foo
+show logsource
+prompt [set logsource ""]
+set logsource ""
+show logsource
+prompt [set long]
+set long
+show long
+prompt [set long 0]
+set long 0
+show long
+prompt [set long 1]
+set long 1
+show long
+prompt [set long 2000000000]
+set long 2000000000
+show long
+prompt [set long 2000000001]
+set long 2000000001
+show long
+prompt [set long x]
+set long x
+show long
+prompt [set long 80]
+set long 80
+show long
+prompt [set longchunksize]
+set longchunksize
+show longchunksize
+prompt [set longchunksize 0]
+set longchunksize 0
+show longchunksize
+prompt [set longchunksize 1]
+set longchunksize 1
+show longchunksize
+prompt [set longchunksize 99999999999]
+set longchunksize 99999999999
+show longchunksize
+prompt [set longchunksize 80]
+set longchunksize 80
+show longchunksize
+prompt [set maxdata 5]
+set maxdata 5
+show maxdata
+prompt [set maxdata x]
+set maxdata x
+show maxdata
+prompt [set newpage]
+set newpage
+show newpage
+prompt [set newpage 0]
+set newpage 0
+show newpage
+prompt [set newpage none]
+set newpage none
+show newpage
+prompt [set newpage 1000]
+set newpage 1000
+show newpage
+prompt [set newpage 999]
+set newpage 999
+show newpage
+prompt [set newpage x]
+set newpage x
+show newpage
+prompt [set newpage -1]
+set newpage -1
+show newpage
+prompt [set newpage 1]
+set newpage 1
+show newpage
+prompt [set null]
+set null
+show null
+prompt [set null x]
+set null x
+show null
+prompt [set null 'a b']
+set null 'a b'
+show null
+prompt [set null "q"]
+set null "q"
+show null
+prompt [set null "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx]
+set null "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+show null
+prompt [set null '']
+set null ''
+show null
+prompt [set numformat]
+set numformat
+show numformat
+prompt [set numformat 999]
+set numformat 999
+show numformat
+prompt [set numformat x]
+set numformat x
+show numformat
+prompt [set numformat "$99"]
+set numformat "$99"
+show numformat
+prompt [set numformat ""]
+set numformat ""
+show numformat
+prompt [set numwidth]
+set numwidth
+show numwidth
+prompt [set numwidth 1]
+set numwidth 1
+show numwidth
+prompt [set numwidth 2]
+set numwidth 2
+show numwidth
+prompt [set numwidth 50]
+set numwidth 50
+show numwidth
+prompt [set numwidth 51]
+set numwidth 51
+show numwidth
+prompt [set numwidth 128]
+set numwidth 128
+show numwidth
+prompt [set numwidth 129]
+set numwidth 129
+show numwidth
+prompt [set numwidth x]
+set numwidth x
+show numwidth
+prompt [set numwidth 10]
+set numwidth 10
+show numwidth
+prompt [set pagesize]
+set pagesize
+show pagesize
+prompt [set pagesize 0]
+set pagesize 0
+show pagesize
+prompt [set pagesize 1]
+set pagesize 1
+show pagesize
+prompt [set pagesize 2]
+set pagesize 2
+show pagesize
+prompt [set pagesize 50000]
+set pagesize 50000
+show pagesize
+prompt [set pagesize 50001]
+set pagesize 50001
+show pagesize
+prompt [set pagesize x]
+set pagesize x
+show pagesize
+prompt [set pagesize 14]
+set pagesize 14
+show pagesize
+prompt [set pause on]
+set pause on
+show pause
+prompt [set pause off]
+set pause off
+show pause
+prompt [set pause text]
+set pause text
+show pause
+prompt [set pause "a b"]
+set pause "a b"
+show pause
+prompt [set pause on]
+set pause on
+show pause
+prompt [set pause off]
+set pause off
+show pause
+prompt [set pause x y]
+set pause x y
+show pause
+prompt [set recsep]
+set recsep
+show recsep
+prompt [set recsep each]
+set recsep each
+show recsep
+prompt [set recsep wrap]
+set recsep wrap
+show recsep
+prompt [set recsep off]
+set recsep off
+show recsep
+prompt [set recsep ea]
+set recsep ea
+show recsep
+prompt [set recsep wr]
+set recsep wr
+show recsep
+prompt [set recsep x]
+set recsep x
+show recsep
+prompt [set recsepchar]
+set recsepchar
+show recsepchar
+prompt [set recsepchar *]
+set recsepchar *
+show recsepchar
+prompt [set recsepchar "ab"]
+set recsepchar "ab"
+show recsepchar
+prompt [set recsepchar ab]
+set recsepchar ab
+show recsepchar
+prompt [set recsepchar " "]
+set recsepchar " "
+show recsepchar
+prompt [set scan on]
+set scan on
+show scan
+prompt [set scan off]
+set scan off
+show scan
+prompt [set securedcol]
+set securedcol
+show securedcol
+prompt [set securedcol on]
+set securedcol on
+show securedcol
+prompt [set securedcol off]
+set securedcol off
+show securedcol
+prompt [set securedcol x]
+set securedcol x
+show securedcol
+prompt [set serveroutput]
+set serveroutput
+show serveroutput
+prompt [set serveroutput on]
+set serveroutput on
+show serveroutput
+prompt [set serveroutput on size 5]
+set serveroutput on size 5
+show serveroutput
+prompt [set serveroutput on size 2000]
+set serveroutput on size 2000
+show serveroutput
+prompt [set serveroutput on size 1000001]
+set serveroutput on size 1000001
+show serveroutput
+prompt [set serveroutput on size unlimited forma]
+set serveroutput on size unlimited format wrapped
+show serveroutput
+prompt [set serveroutput on format wor]
+set serveroutput on format wor
+show serveroutput
+prompt [set serveroutput on for tru size 9999]
+set serveroutput on for tru size 9999
+show serveroutput
+prompt [set serveroutput on x]
+set serveroutput on x
+show serveroutput
+prompt [set serveroutput x]
+set serveroutput x
+show serveroutput
+prompt [set serveroutput off]
+set serveroutput off
+show serveroutput
+prompt [set serveroutput on size]
+set serveroutput on size
+show serveroutput
+prompt [set serveroutput on format x]
+set serveroutput on format x
+show serveroutput
+prompt [set shiftinout vis]
+set shiftinout vis
+show shiftinout
+prompt [set shiftinout inv]
+set shiftinout inv
+show shiftinout
+prompt [set shiftinout x]
+set shiftinout x
+show shiftinout
+prompt [set shiftinout]
+set shiftinout
+show shiftinout
+prompt [set showmode on]
+set showmode on
+show showmode
+prompt [set showmode off]
+set showmode off
+show showmode
+prompt [set showmode x]
+set showmode x
+show showmode
+prompt [set showmode both]
+set showmode both
+show showmode
+prompt [set space 1]
+set space 1
+show space
+prompt [set space x]
+set space x
+show space
+prompt [set space 11]
+set space 11
+show space
+prompt [set space 0]
+set space 0
+show space
+prompt [set sqlblanklines on]
+set sqlblanklines on
+show sqlblanklines
+prompt [set sqlblanklines off]
+set sqlblanklines off
+show sqlblanklines
+prompt [set sqlcase]
+set sqlcase
+show sqlcase
+prompt [set sqlcase upper]
+set sqlcase upper
+show sqlcase
+prompt [set sqlcase lower]
+set sqlcase lower
+show sqlcase
+prompt [set sqlcase mixed]
+set sqlcase mixed
+show sqlcase
+prompt [set sqlcase up]
+set sqlcase up
+show sqlcase
+prompt [set sqlcase x]
+set sqlcase x
+show sqlcase
+prompt [set sqlcontinue]
+set sqlcontinue
+show sqlcontinue
+prompt [set sqlcontinue ">>"]
+set sqlcontinue ">>"
+show sqlcontinue
+prompt [set sqlcontinue "> "]
+set sqlcontinue "> "
+show sqlcontinue
+prompt [set sqlcontinue 'xxxxxxxxxxxxxxxxxxxxxxx]
+set sqlcontinue 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
+show sqlcontinue
+prompt [set sqlnumber off]
+set sqlnumber off
+show sqlnumber
+prompt [set sqlnumber on]
+set sqlnumber on
+show sqlnumber
+prompt [set sqlnumber x]
+set sqlnumber x
+show sqlnumber
+prompt [set sqlpluscompatibility]
+set sqlpluscompatibility
+show sqlpluscompatibility
+prompt [set sqlpluscompatibility 10.2]
+set sqlpluscompatibility 10.2
+show sqlpluscompatibility
+prompt [set sqlpluscompatibility 10]
+set sqlpluscompatibility 10
+show sqlpluscompatibility
+prompt [set sqlpluscompatibility 7.3]
+set sqlpluscompatibility 7.3
+show sqlpluscompatibility
+prompt [set sqlpluscompatibility 12.1]
+set sqlpluscompatibility 12.1
+show sqlpluscompatibility
+prompt [set sqlpluscompatibility x]
+set sqlpluscompatibility x
+show sqlpluscompatibility
+prompt [set sqlpluscompatibility 11.2.0]
+set sqlpluscompatibility 11.2.0
+show sqlpluscompatibility
+prompt [set sqlprefix]
+set sqlprefix
+show sqlprefix
+prompt [set sqlprefix !]
+set sqlprefix !
+show sqlprefix
+prompt [set sqlprefix a]
+set sqlprefix a
+show sqlprefix
+prompt [set sqlprefix ab]
+set sqlprefix ab
+show sqlprefix
+prompt [set sqlprefix #]
+set sqlprefix #
+show sqlprefix
+prompt [set sqlprompt]
+set sqlprompt
+show sqlprompt
+prompt [set sqlprompt "SQL> "]
+set sqlprompt "SQL> "
+show sqlprompt
+prompt [set sqlprompt a b]
+set sqlprompt a b
+show sqlprompt
+prompt [set sqlprompt 'xxxxxxxxxxxxxxxxxxxxxxxxx]
+set sqlprompt 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
+show sqlprompt
+prompt [set sqlterminator]
+set sqlterminator
+show sqlterminator
+prompt [set sqlterminator on]
+set sqlterminator on
+show sqlterminator
+prompt [set sqlterminator off]
+set sqlterminator off
+show sqlterminator
+prompt [set sqlterminator !]
+set sqlterminator !
+show sqlterminator
+prompt [set sqlterminator ab]
+set sqlterminator ab
+show sqlterminator
+prompt [set sqlterminator a]
+set sqlterminator a
+show sqlterminator
+prompt [set sqlterminator ;]
+set sqlterminator ;
+show sqlterminator
+prompt [set suffix]
+set suffix
+show suffix
+prompt [set suffix txt]
+set suffix txt
+show suffix
+prompt [set suffix "a b"]
+set suffix "a b"
+show suffix
+prompt [set suffix sql]
+set suffix sql
+show suffix
+prompt [set tab off]
+set tab off
+show tab
+prompt [set tab on]
+set tab on
+show tab
+prompt [set termout off]
+set termout off
+prompt [set termout on]
+set termout on
+prompt [set termout x]
+set termout x
+prompt [set time on]
+set time on
+show time
+prompt [set time off]
+set time off
+show time
+prompt [set time x]
+set time x
+show time
+prompt [set timing on]
+set timing on
+show timing
+prompt [set timing off]
+set timing off
+show timing
+prompt [set timing x]
+set timing x
+show timing
+prompt [set timing]
+set timing
+show timing
+prompt [set trimout off]
+set trimout off
+show trimout
+prompt [set trimout on]
+set trimout on
+show trimout
+prompt [set trimspool on]
+set trimspool on
+show trimspool
+prompt [set trimspool off]
+set trimspool off
+show trimspool
+prompt [set truncate on]
+prompt [set underline]
+set underline
+show underline
+prompt [set underline =]
+set underline =
+show underline
+prompt [set underline on]
+set underline on
+show underline
+prompt [set underline off]
+set underline off
+show underline
+prompt [set underline ab]
+set underline ab
+show underline
+prompt [set underline a]
+set underline a
+show underline
+prompt [set underline "-"]
+set underline "-"
+show underline
+prompt [set underline -]
+set underline -
+show underline
+prompt [set verify off]
+set verify off
+show verify
+prompt [set verify on]
+set verify on
+show verify
+prompt [set verify x]
+set verify x
+show verify
+prompt [set wrap off]
+set wrap off
+show wrap
+prompt [set wrap on]
+set wrap on
+show wrap
+prompt [set wrap x]
+set wrap x
+show wrap
+prompt [set xmloptimizationcheck on]
+set xmloptimizationcheck on
+show xmloptimizationcheck
+prompt [set xmloptimizationcheck off]
+set xmloptimizationcheck off
+show xmloptimizationcheck
+prompt [set xquery]
+set xquery
+show xquery
+prompt [set xquery baseuri "x"]
+set xquery baseuri "x"
+show xquery
+prompt [set xquery baseuri]
+set xquery baseuri
+show xquery
+prompt [set xquery context "a"]
+set xquery context "a"
+show xquery
+prompt [set xquery node byvalue]
+set xquery node byvalue
+show xquery
+prompt [set xquery node x]
+set xquery node x
+show xquery
+prompt [set xquery ordering ordered]
+set xquery ordering ordered
+show xquery
+prompt [set xquery ordering unordered]
+set xquery ordering unordered
+show xquery
+prompt [set xquery foo]
+set xquery foo
+show xquery
+prompt [set xquery context ""]
+set xquery context ""
+show xquery
+prompt [set xquery baseuri ""]
+set xquery baseuri ""
+show xquery
+prompt [set xquery node default]
+set xquery node default
+show xquery
+prompt [set xquery ordering default]
+set xquery ordering default
+show xquery
+prompt [set markup]
+set markup
+show markup
+prompt [set markup html on]
+set markup html on
+show markup
+prompt [set markup html off]
+set markup html off
+show markup
+prompt [set markup x]
+set markup x
+show markup
+prompt [set markup html]
+set markup html
+show markup
+prompt [set markup html off entmap off]
+set markup html off entmap off
+show markup
+prompt [set markup html on spool on]
+set markup html on spool on
+show markup
+prompt [set markup html off spool off]
+set markup html off spool off
+show markup
+prompt [set markup html head "a" body "b" table ]
+set markup html head "a" body "b" table "c"
+show markup
+prompt [set markup html off pre on]
+set markup html off pre on
+show markup
+prompt [set markup html pre off entmap on]
+set markup html pre off entmap on
+show markup
+prompt [set markup xml on]
+set markup xml on
+show markup
+prompt [set foo]
+set foo
+prompt [set foo 1]
+set foo 1
+prompt [set]
+set
+prompt [set repheader x]
+set repheader x
+prompt [set ttitle x]
+set ttitle x
+prompt [set release 1]
+set release 1
+show release
+prompt [set user x]
+set user x
+show user
+prompt [set _prelim on]
+set _prelim on
+show _prelim
+prompt [set _prelim off]
+set _prelim off
+show _prelim
+prompt [set xmlformat x]
+set xmlformat x
+show xmlformat
+prompt multi
+set lines 100 pages 20 echo on
+set lines x pages 30
+show lines
+show pages
+set pages 14, lines 80
+set echo off lines 80

@@ -1,0 +1,477 @@
+prompt [set appinfo]
+set appinfo
+show appinfo
+prompt [set appinfo on]
+set appinfo on
+show appinfo
+prompt [set appinfo off]
+set appinfo off
+show appinfo
+prompt [set appinfo text]
+set appinfo text
+show appinfo
+prompt [set appinfo "two words"]
+set appinfo "two words"
+show appinfo
+prompt [set appinfo x y]
+set appinfo x y
+show appinfo
+prompt [set arraysize]
+set arraysize
+show arraysize
+prompt [set arraysize 0]
+set arraysize 0
+show arraysize
+prompt [set arraysize 5001]
+set arraysize 5001
+show arraysize
+prompt [set arraysize x]
+set arraysize x
+show arraysize
+prompt [set arraysize 20]
+set arraysize 20
+show arraysize
+prompt [set arraysize -1]
+set arraysize -1
+show arraysize
+prompt [set arraysize 5000]
+set arraysize 5000
+show arraysize
+prompt [set autocommit]
+set autocommit
+show autocommit
+prompt [set autocommit on]
+set autocommit on
+show autocommit
+prompt [set autocommit off]
+set autocommit off
+show autocommit
+prompt [set autocommit imm]
+set autocommit imm
+show autocommit
+prompt [set autocommit 5]
+set autocommit 5
+show autocommit
+prompt [set autocommit x]
+set autocommit x
+show autocommit
+prompt [set autocommit 0]
+set autocommit 0
+show autocommit
+prompt [set autocommit -1]
+set autocommit -1
+show autocommit
+prompt [set autocommit 2000000001]
+set autocommit 2000000001
+show autocommit
+prompt [set autoprint]
+set autoprint
+show autoprint
+prompt [set autoprint on]
+set autoprint on
+show autoprint
+prompt [set autoprint off]
+set autoprint off
+show autoprint
+prompt [set autoprint x]
+set autoprint x
+show autoprint
+prompt [set autorecovery on]
+set autorecovery on
+show autorecovery
+prompt [set autorecovery x]
+set autorecovery x
+show autorecovery
+prompt [set autotrace]
+set autotrace
+show autotrace
+prompt [set autotrace on]
+set autotrace on
+show autotrace
+prompt [set autotrace off]
+set autotrace off
+show autotrace
+prompt [set autotrace trace]
+set autotrace trace
+show autotrace
+prompt [set autotrace traceonly exp]
+set autotrace traceonly exp
+show autotrace
+prompt [set autotrace on stat]
+set autotrace on stat
+show autotrace
+prompt [set autotrace x]
+set autotrace x
+show autotrace
+prompt [set autotrace trace exp stat]
+set autotrace trace exp stat
+show autotrace
+prompt [set autotrace on foo]
+set autotrace on foo
+show autotrace
+prompt [set blockterminator]
+set blockterminator
+show blockterminator
+prompt [set blockterminator on]
+set blockterminator on
+show blockterminator
+prompt [set blockterminator off]
+set blockterminator off
+show blockterminator
+prompt [set blockterminator !]
+set blockterminator !
+show blockterminator
+prompt [set blockterminator ab]
+set blockterminator ab
+show blockterminator
+prompt [set blockterminator a]
+set blockterminator a
+show blockterminator
+prompt [set blockterminator "x"]
+set blockterminator "x"
+show blockterminator
+prompt [set buffer]
+set buffer
+show buffer
+prompt [set buffer foo]
+set buffer foo
+show buffer
+prompt [set buffer sql]
+set buffer sql
+show buffer
+prompt [set cmdsep]
+set cmdsep
+show cmdsep
+prompt [set cmdsep on]
+set cmdsep on
+show cmdsep
+prompt [set cmdsep off]
+set cmdsep off
+show cmdsep
+prompt [set cmdsep !]
+set cmdsep !
+show cmdsep
+prompt [set cmdsep a]
+set cmdsep a
+show cmdsep
+prompt [set colsep]
+set colsep
+show colsep
+prompt [set colsep "|"]
+set colsep "|"
+show colsep
+prompt [set colsep abc]
+set colsep abc
+show colsep
+prompt [set colsep ' ']
+set colsep ' '
+show colsep
+prompt [set colsep off]
+set colsep off
+show colsep
+prompt [set colsep 'x'y]
+set colsep 'x'y
+show colsep
+prompt [set compatibility]
+set compatibility
+show compatibility
+prompt [set compatibility v7]
+set compatibility v7
+show compatibility
+prompt [set compatibility v8]
+set compatibility v8
+show compatibility
+prompt [set compatibility native]
+set compatibility native
+show compatibility
+prompt [set compatibility x]
+set compatibility x
+show compatibility
+prompt [set concat]
+set concat
+show concat
+prompt [set concat on]
+set concat on
+show concat
+prompt [set concat off]
+set concat off
+show concat
+prompt [set concat !]
+set concat !
+show concat
+prompt [set concat x]
+set concat x
+show concat
+prompt [set concat ab]
+set concat ab
+show concat
+prompt [set concat .]
+set concat .
+show concat
+prompt [set copycommit]
+set copycommit
+show copycommit
+prompt [set copycommit 5]
+set copycommit 5
+show copycommit
+prompt [set copycommit x]
+set copycommit x
+show copycommit
+prompt [set copycommit 5001]
+set copycommit 5001
+show copycommit
+prompt [set copytypecheck off]
+set copytypecheck off
+show copytypecheck
+prompt [set copytypecheck on]
+set copytypecheck on
+show copytypecheck
+prompt [set copytypecheck x]
+set copytypecheck x
+show copytypecheck
+prompt [set define]
+set define
+show define
+prompt [set define -on-]
+set define on
+show define
+prompt [set define -off-]
+set define off
+show define
+prompt [set define -!-]
+set define !
+show define
+prompt [set define -x-]
+set define x
+show define
+prompt [set define -##-]
+set define ##
+show define
+prompt [set define -&-]
+set define &
+show define
+prompt [set describe]
+set describe
+show describe
+prompt [set describe depth 2]
+set describe depth 2
+show describe
+prompt [set describe depth all]
+set describe depth all
+show describe
+prompt [set describe depth 51]
+set describe depth 51
+show describe
+prompt [set describe depth 0]
+set describe depth 0
+show describe
+prompt [set describe linenum on]
+set describe linenum on
+show describe
+prompt [set describe indent off linenum off]
+set describe indent off linenum off
+show describe
+prompt [set describe depth 1 indent on]
+set describe depth 1 indent on
+show describe
+prompt [set describe x]
+set describe x
+show describe
+prompt [set document on]
+set document on
+show document
+prompt [set document off]
+set document off
+show document
+prompt [set echo on]
+set echo on
+show echo
+prompt [set echo off]
+set echo off
+show echo
+prompt [set echo x]
+set echo x
+show echo
+prompt [set echo]
+set echo
+show echo
+prompt [set editfile]
+set editfile
+show editfile
+prompt [set editfile foo]
+set editfile foo
+show editfile
+prompt [set editfile foo.txt]
+set editfile foo.txt
+show editfile
+prompt [set editfile "a b"]
+set editfile "a b"
+show editfile
+prompt [set embedded on]
+set embedded on
+show embedded
+prompt [set embedded off]
+set embedded off
+show embedded
+prompt [set embedded x]
+set embedded x
+show embedded
+prompt [set errorlogging]
+set errorlogging
+show errorlogging
+prompt [set errorlogging on]
+set errorlogging on
+show errorlogging
+prompt [set errorlogging off]
+set errorlogging off
+show errorlogging
+prompt [set errorlogging x]
+set errorlogging x
+show errorlogging
+prompt [set errorlogging on foo]
+set errorlogging on foo
+show errorlogging
+prompt [set errorlogging on table]
+set errorlogging on table
+show errorlogging
+prompt [set errorlogging on identifier]
+set errorlogging on identifier
+show errorlogging
+prompt [set errorlogging on identifier a]
+set errorlogging on identifier a
+show errorlogging
+prompt [set errorlogging off x]
+set errorlogging off x
+show errorlogging
+prompt [set escape on]
+set escape on
+show escape
+prompt [set escape \]
+set escape \
+show escape
+prompt [set escape off]
+set escape off
+show escape
+prompt [set escape !]
+set escape !
+show escape
+prompt [set escape x]
+set escape x
+show escape
+prompt [set escape ab]
+set escape ab
+show escape
+prompt [set escchar]
+set escchar
+show escchar
+prompt [set escchar on]
+set escchar on
+show escchar
+prompt [set escchar @]
+set escchar @
+show escchar
+prompt [set escchar ?]
+set escchar ?
+show escchar
+prompt [set escchar $]
+set escchar $
+show escchar
+prompt [set escchar x]
+set escchar x
+show escchar
+prompt [set escchar off]
+set escchar off
+show escchar
+prompt [set exitcommit on]
+set exitcommit on
+show exitcommit
+prompt [set exitcommit off]
+set exitcommit off
+show exitcommit
+prompt [set exitcommit x]
+set exitcommit x
+show exitcommit
+prompt [set feedback]
+set feedback
+show feedback
+prompt [set feedback on]
+set feedback on
+show feedback
+prompt [set feedback off]
+set feedback off
+show feedback
+prompt [set feedback 1]
+set feedback 1
+show feedback
+prompt [set feedback 0]
+set feedback 0
+show feedback
+prompt [set feedback x]
+set feedback x
+show feedback
+prompt [set feedback -1]
+set feedback -1
+show feedback
+prompt [set feedback 50001]
+set feedback 50001
+show feedback
+prompt [set feedback 50000]
+set feedback 50000
+show feedback
+prompt [set feedback 6]
+set feedback 6
+show feedback
+prompt [set flagger]
+set flagger
+show flagger
+prompt [set flagger off]
+set flagger off
+show flagger
+prompt [set flagger entry]
+set flagger entry
+show flagger
+prompt [set flagger int]
+set flagger int
+show flagger
+prompt [set flagger full]
+set flagger full
+show flagger
+prompt [set flagger x]
+set flagger x
+show flagger
+prompt [set flush off]
+set flush off
+show flush
+prompt [set flush on]
+set flush on
+show flush
+prompt [set heading off]
+set heading off
+show heading
+prompt [set heading on]
+set heading on
+show heading
+prompt [set heading x]
+set heading x
+show heading
+prompt [set headsep]
+set headsep
+show headsep
+prompt [set headsep !]
+set headsep !
+show headsep
+prompt [set headsep on]
+set headsep on
+show headsep
+prompt [set headsep off]
+set headsep off
+show headsep
+prompt [set headsep x]
+set headsep x
+show headsep
+prompt [set headsep ab]
+set headsep ab
+show headsep
+prompt [set headsep |]
+set headsep |
+show headsep

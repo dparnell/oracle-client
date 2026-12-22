@@ -19,6 +19,12 @@ num-bigint = "0.4"
 socket2 = "0.5"
 native-tls = { version = "0.2", optional = true }
 
+[dev-dependencies]
+# For the sqlplus example: the local time, hidden input and Ctrl+C.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+ctrlc = "3"
+rpassword = "7"
+
 [features]
 default = []
 # TCPS connections through the TLS library of the operating system.

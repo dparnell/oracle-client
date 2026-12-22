@@ -1,0 +1,722 @@
+//! Laying out the rows of a query: columns, headings, pages, breaks and computed lines.
+use crate::app::SqlPlus;
+use crate::breaks::{computed_text, Accumulator, Break, BreakOn, Compute, Function};
+use crate::columns::{ColumnSpec, Justify, Wrap};
+use crate::format::{format_number, Format};
+use crate::message::{sp2, Outcome};
+use crate::output::escape_html;
+use crate::settings::{RecordSeparator, Settings};
+use crate::titles::{TitleValue, TitleValues};
+use oraclient::{Column, Number, SqlType, TypeKind, Value};
+
+const XML: &str = "XMLTYPE";
+
+/// Position in the current page.
+#[derive(Debug, Clone, Default)]
+pub struct Page {
+    pub number: u32,
+    /// Lines that still fit.
+    left: i64,
+}
+
+impl Page {
+    /// The current line, for `SHOW LNO` and `SQL.LNO`.
+    pub fn line_number(&self, s: &Settings) -> i64 {
+        i64::from(s.page_size) - self.left
+    }
+}
+
+/// How one column of the query is shown.
+#[derive(Debug, Clone)]
+pub struct Layout {
+    column: Column,
+    heading: Vec<String>,
+    width: usize,
+    /// Numbers are aligned to the right.
+    numeric: bool,
+    /// Model for numbers.
+    model: Option<Format>,
+    wrap: Wrap,
+    justify: Justify,
+    null: String,
+    print: bool,
+    new_value: Option<String>,
+    old_value: Option<String>,
+    starts_line: bool,
+    ends_line: bool,
+    entity_map: Option<bool>,
+}
+
+/// Width of a column without `FORMAT`, or `None` for numbers.
+fn default_width(c: &Column, s: &Settings, date_width: usize) -> Option<usize> {
+    let long = s.long.min(s.long_chunk_size) as usize;
+    Some(match &c.ty {
+        SqlType::Number | SqlType::BinaryFloat | SqlType::BinaryDouble => return None,
+        SqlType::Varchar | SqlType::NVarchar | SqlType::Char | SqlType::NChar => c.char_size.max(1) as usize,
+        SqlType::URowid => c.size.max(18) as usize,
+        SqlType::Raw => (c.size as usize * 2).max(1),
+        SqlType::Date => date_width,
+        SqlType::Timestamp | SqlType::TimestampTz | SqlType::TimestampLtz | SqlType::IntervalYM | SqlType::IntervalDS => 75,
+        SqlType::Rowid => 18,
+        SqlType::Long | SqlType::LongRaw | SqlType::Clob | SqlType::NClob | SqlType::Blob | SqlType::Json => long,
+        SqlType::Bfile => 80,
+        SqlType::Cursor => 20,
+        SqlType::Boolean => 5,
+        _ if c.type_name == XML => long,
+        SqlType::Object(_) | SqlType::Ref(_) | SqlType::Other(_) => s.line_size as usize,
+    })
+}
+
+impl Layout {
+    fn new(app: &SqlPlus, c: &Column, date_width: usize) -> Layout {
+        let (s, spec) = (&app.settings, app.columns.active(&c.name));
+        let heading = spec.and_then(|c| c.heading.clone()).unwrap_or_else(|| attribute_heading(app, c));
+        let heading: Vec<String> = match s.heading_separator {
+            Some(separator) => heading.split(separator).map(str::to_string).collect(),
+            None => vec![heading],
+        };
+        let format = spec.and_then(ColumnSpec::format_model);
+        let line = s.line_size as usize;
+        let numeric = default_width(c, s, date_width).is_none();
+        let (width, model) = match (default_width(c, s, date_width), format) {
+            (Some(_), Some(Format::Text(n))) => (n, None),
+            (Some(n), _) => (n, None),
+            (None, format) => {
+                let model = format.filter(|f| !matches!(f, Format::Text(_))).or_else(|| Format::parse(&s.number_format));
+                let least = model.as_ref().map_or(s.number_width as usize, Format::width);
+                (heading.iter().map(|h| h.chars().count()).fold(least, usize::max), model)
+            }
+        };
+        Layout {
+            column: c.clone(),
+            heading,
+            width: width.min(line),
+            numeric,
+            model,
+            wrap: spec.and_then(|c| c.wrap).unwrap_or(if s.wrap { Wrap::Character } else { Wrap::Truncate }),
+            justify: spec.and_then(|c| c.justify).unwrap_or(if numeric { Justify::Right } else { Justify::Left }),
+            null: spec.and_then(|c| c.null.clone()).unwrap_or_else(|| s.null.clone()),
+            print: spec.and_then(|c| c.print).unwrap_or(true),
+            new_value: spec.and_then(|c| c.new_value.clone()),
+            old_value: spec.and_then(|c| c.old_value.clone()),
+            starts_line: spec.is_some_and(|c| c.fold_before || c.new_line),
+            ends_line: spec.is_some_and(|c| c.fold_after),
+            entity_map: spec.and_then(|c| c.entity_map),
+        }
+    }
+
+    fn align(&self, text: &str) -> String {
+        if self.numeric {
+            format!("{text:>0$}", self.width)
+        } else {
+            format!("{text:<0$}", self.width)
+        }
+    }
+
+    /// Lines of a heading, each as wide as the column.
+    fn heading_lines(&self) -> Vec<String> {
+        let width = self.width;
+        self.heading
+            .iter()
+            .map(|line| {
+                let line: String = line.chars().take(width).collect();
+                match self.justify {
+                    Justify::Left => format!("{line:<width$}"),
+                    Justify::Center => format!("{line:^width$}"),
+                    Justify::Right => format!("{line:>width$}"),
+                }
+            })
+            .collect()
+    }
+
+    /// Distributes a text over lines.
+    fn cell(&self, text: &str) -> Vec<String> {
+        let lines = match self.wrap {
+            _ if self.numeric => vec![text.to_string()],
+            Wrap::Character => wrap_characters(text, self.width),
+            Wrap::Word => wrap_words(text, self.width),
+            Wrap::Truncate => vec![text.lines().next().unwrap_or_default().chars().take(self.width).collect()],
+        };
+        lines.iter().map(|l| self.align(l)).collect()
+    }
+}
+
+/// An object column's heading names the attributes too.
+fn attribute_heading(app: &SqlPlus, c: &Column) -> String {
+    let ty = app
+        .session
+        .as_ref()
+        .filter(|_| !c.type_name.is_empty() && c.type_name != XML)
+        .and_then(|s| s.connection.object_type(&format!("{}.{}", c.type_schema, c.type_name)).ok());
+    match ty.as_deref().map(|t| &t.kind) {
+        Some(TypeKind::Object(attributes)) => {
+            let names: Vec<&str> = attributes.iter().map(|a| a.name.as_str()).collect();
+            format!("{}({})", c.name, names.join(", "))
+        }
+        _ => c.name.clone(),
+    }
+}
+
+/// Cuts a text into pieces of a width. Its own line breaks are kept.
+pub fn wrap_characters(text: &str, width: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.strip_suffix('\n').unwrap_or(text).split('\n') {
+        let line: Vec<char> = line.trim_end_matches('\r').chars().collect();
+        if line.is_empty() {
+            out.push(String::new());
+        }
+        out.extend(line.chunks(width.max(1)).map(|c| c.iter().collect::<String>()));
+    }
+    out
+}
+
+/// Like [`wrap_characters`], but cuts at blanks where possible.
+pub fn wrap_words(text: &str, width: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.strip_suffix('\n').unwrap_or(text).split('\n') {
+        let mut rest: Vec<char> = line.trim().chars().collect();
+        while rest.len() > width {
+            let cut =
+                if rest[width].is_whitespace() { Some(width) } else { rest[..width].iter().rposition(|c| c.is_whitespace()) };
+            let cut = cut.filter(|&c| c > 0).unwrap_or(width);
+            let tail = rest.split_off(cut);
+            out.push(rest.iter().collect::<String>().trim_end().to_string());
+            let start = tail.iter().position(|c| !c.is_whitespace()).unwrap_or(tail.len());
+            rest = tail[start..].to_vec();
+        }
+        out.push(rest.into_iter().collect());
+    }
+    out
+}
+
+/// A value and its text in the column.
+struct Field {
+    value: Value,
+    text: String,
+}
+
+/// The state of one break or of the computations on it.
+struct Group {
+    spec: Break,
+    /// Position of its column in the query.
+    column: Option<usize>,
+    /// Each computation with its column and the values since the last break.
+    computes: Vec<(Compute, usize, Accumulator)>,
+}
+
+/// Prints one result set.
+pub struct Report {
+    layouts: Vec<Layout>,
+    /// Indexes of the shown columns, by output line.
+    lines: Vec<Vec<usize>>,
+    groups: Vec<Group>,
+    previous: Vec<Field>,
+    rows: u64,
+    /// Values repeated from the previous row are shown nevertheless, as at the start of a page.
+    show_all: bool,
+    /// Rows are only counted, for `SET AUTOTRACE TRACEONLY`.
+    hidden: bool,
+    html_table: bool,
+}
+
+impl Report {
+    pub fn new(app: &mut SqlPlus, columns: &[Column], hidden: bool) -> Report {
+        let date_width = app.date_width();
+        let layouts: Vec<Layout> = columns.iter().map(|c| Layout::new(app, c, date_width)).collect();
+        let (lines, dropped) = arrange(&layouts, &app.settings);
+        if let Some(i) = dropped {
+            app.out.message(&format!("{}\n", sp2!(0, "truncating (as requested) before column {}", layouts[i].column.name)));
+        }
+        if !app.settings.embedded || app.page.number == 0 {
+            app.page = Page::default();
+        }
+        let groups = groups(app, &layouts);
+        Report { layouts, lines, groups, previous: Vec::new(), rows: 0, show_all: true, hidden, html_table: false }
+    }
+
+    pub fn rows(&self) -> u64 {
+        self.rows
+    }
+
+    /// Prints a row.
+    pub fn row(&mut self, app: &mut SqlPlus, values: Vec<Value>) -> Outcome {
+        self.rows += 1;
+        let mut fields = Vec::with_capacity(values.len());
+        for (i, (value, layout)) in values.into_iter().zip(&self.layouts).enumerate() {
+            fields.push(Field { text: self::text(app, &value, i, layout)?, value });
+        }
+        if self.hidden {
+            return Ok(());
+        }
+        let changed = if self.rows == 1 { None } else { self.first_change(&fields) };
+        if let Some(changed) = changed {
+            self.end_groups(app, changed, false)?;
+        }
+        self.set_variables(app, &fields);
+        for g in &mut self.groups {
+            for (_, column, values) in &mut g.computes {
+                values.add(&fields[*column].value);
+            }
+        }
+        self.ensure_page(app)?;
+        let repeated = |i: usize| {
+            let level = self.groups.iter().position(|g| g.column == Some(i) && !g.spec.duplicates);
+            !self.show_all && self.rows > 1 && level.is_some_and(|l| changed.is_none_or(|c| l < c))
+        };
+        let cells: Vec<Vec<String>> = self
+            .layouts
+            .iter()
+            .zip(&fields)
+            .enumerate()
+            .map(|(i, (layout, f))| if repeated(i) { layout.cell("") } else { layout.cell(&f.text) })
+            .collect();
+        self.show_all = false;
+        self.previous = fields;
+        if app.out.is_html() && !app.settings.markup.preformat {
+            self.html_row(app, &cells, "td");
+            return Ok(());
+        }
+        let lines = self.assemble(&cells, &app.settings);
+        let wrapped = lines.len() > 1;
+        for line in lines {
+            self.print_line(app, &line)?;
+        }
+        let separated = match app.settings.record_separator {
+            RecordSeparator::Off => false,
+            RecordSeparator::Wrapped => wrapped,
+            RecordSeparator::Each => true,
+        };
+        if separated {
+            let c = app.settings.record_separator_char.unwrap_or(' ');
+            self.print_line(app, &c.to_string().repeat(app.settings.line_size as usize))?;
+        }
+        Ok(())
+    }
+
+    /// Continues after something else was printed between rows.
+    pub fn interrupt(&mut self, app: &mut SqlPlus) {
+        self.end_html_table(app);
+        app.page.left = 0;
+    }
+
+    /// Ends the report after the last row.
+    pub fn finish(&mut self, app: &mut SqlPlus) -> Outcome {
+        if self.rows == 0 || self.hidden {
+            return Ok(());
+        }
+        self.end_groups(app, 0, true)?;
+        self.end_html_table(app);
+        if app.titles.footer.on {
+            if app.titles.footer.page {
+                self.start_page(app)?;
+            }
+            for line in render_title(app, crate::titles::Place::Footer) {
+                app.out.line(&line);
+                app.page.left -= 1;
+            }
+        }
+        self.bottom_title(app);
+        Ok(())
+    }
+
+    // ---- Breaks -------------------------------------------------------------------------------------------------
+
+    /// The outermost break whose value differs from the previous row.
+    fn first_change(&self, fields: &[Field]) -> Option<usize> {
+        self.groups.iter().position(|g| match (&g.spec.on, g.column) {
+            (BreakOn::Row, _) => true,
+            (BreakOn::Column(_), Some(i)) => self.previous.get(i).is_some_and(|p| p.text != fields[i].text),
+            _ => false,
+        })
+    }
+
+    /// Ends the groups from the innermost to the given one.
+    fn end_groups(&mut self, app: &mut SqlPlus, outermost: usize, last: bool) -> Outcome {
+        for i in (outermost..self.groups.len()).rev() {
+            self.computed_lines(app, i)?;
+            let (page, skip) = (self.groups[i].spec.page, self.groups[i].spec.skip);
+            if page && !last {
+                self.start_new_page_later(app);
+            } else if !page {
+                for _ in 0..skip {
+                    if app.settings.page_size > 0 && app.page.left <= self.reserved(app) {
+                        // The rest is not carried over to the next page.
+                        break;
+                    }
+                    app.out.line("");
+                    app.page.left -= 1;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Prints the results of the computations on a break, one line for each function.
+    fn computed_lines(&mut self, app: &mut SqlPlus, group: usize) -> Outcome {
+        let g = &mut self.groups[group];
+        if g.computes.is_empty() {
+            return Ok(());
+        }
+        let computes: Vec<(Compute, usize, Accumulator)> =
+            g.computes.iter_mut().map(|(c, i, values)| (c.clone(), *i, std::mem::take(values))).collect();
+        let computed = |i: usize| computes.iter().any(|(_, c, _)| *c == i);
+        // On a report or a row the label goes to the first column, unless something is computed there.
+        let first = self.lines.first().and_then(|l| l.first()).copied();
+        let label_column = g.column.or(first).filter(|&i| !computed(i));
+        let own_column = g.column;
+        let html = app.out.is_html() && !app.settings.markup.preformat;
+        if !html {
+            let rule: Vec<Vec<String>> = self
+                .layouts
+                .iter()
+                .enumerate()
+                .map(|(i, l)| {
+                    let c = if computed(i) {
+                        "-"
+                    } else if own_column == Some(i) {
+                        "*"
+                    } else {
+                        " "
+                    };
+                    vec![c.repeat(l.width)]
+                })
+                .collect();
+            for line in self.assemble(&rule, &app.settings) {
+                if !line.trim().is_empty() {
+                    self.print_line(app, &line)?;
+                }
+            }
+        }
+        let mut functions: Vec<Function> = computes.iter().flat_map(|(c, ..)| c.functions.iter().map(|f| f.0)).collect();
+        functions.sort();
+        functions.dedup();
+        for function in functions {
+            let mut cells: Vec<Vec<String>> = self.layouts.iter().map(|l| vec![" ".repeat(l.width)]).collect();
+            for (c, column, values) in &computes {
+                let Some((.., label)) = c.functions.iter().find(|f| f.0 == function) else { continue };
+                if let Some(i) = label_column {
+                    let width = self.layouts[i].width;
+                    cells[i] = vec![format!("{:<width$}", label.chars().take(width).collect::<String>())];
+                }
+                let layout = &self.layouts[*column];
+                if let Some(value) = values.result(function) {
+                    let is_number = matches!(value, Value::Number(_) | Value::Float(_) | Value::Double(_));
+                    let text = match (&value, &layout.model) {
+                        (Value::Number(n), Some(Format::Number(model))) => format_number(n, model),
+                        _ if is_number => format!("{:>1$}", computed_text(&value, layout.width), layout.width),
+                        _ => self::text(app, &value, *column, layout)?,
+                    };
+                    cells[*column] = vec![layout.align(&text)];
+                }
+            }
+            if html {
+                self.html_row(app, &cells, "td");
+                continue;
+            }
+            for line in self.assemble(&cells, &app.settings) {
+                if !line.trim().is_empty() {
+                    self.print_line(app, &line)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // ---- Pages --------------------------------------------------------------------------------------------------
+
+    /// Lines at the end of a page that belong to the bottom title.
+    fn reserved(&self, app: &SqlPlus) -> i64 {
+        if app.titles.bottom.on {
+            render_title(app, crate::titles::Place::Bottom).len() as i64
+        } else {
+            0
+        }
+    }
+
+    fn start_new_page_later(&mut self, app: &mut SqlPlus) {
+        app.page.left = self.reserved(app);
+    }
+
+    /// Starts a page if nothing more fits.
+    fn ensure_page(&mut self, app: &mut SqlPlus) -> Outcome {
+        if app.settings.page_size > 0 && app.page.left <= self.reserved(app) {
+            self.start_page(app)?;
+        }
+        Ok(())
+    }
+
+    fn print_line(&mut self, app: &mut SqlPlus, line: &str) -> Outcome {
+        self.ensure_page(app)?;
+        app.out.line(line);
+        app.page.left -= 1;
+        Ok(())
+    }
+
+    fn bottom_title(&mut self, app: &mut SqlPlus) {
+        if app.settings.page_size == 0 || !app.titles.bottom.on || app.page.number == 0 {
+            return;
+        }
+        let lines = render_title(app, crate::titles::Place::Bottom);
+        if !app.out.is_html() {
+            let blank = app.page.left - lines.len() as i64;
+            app.out.blank_lines(blank.max(0) as usize);
+        }
+        for line in lines {
+            app.out.line(&line);
+        }
+        app.page.left = 0;
+    }
+
+    fn start_page(&mut self, app: &mut SqlPlus) -> Outcome {
+        self.end_html_table(app);
+        self.bottom_title(app);
+        app.pause_page()?;
+        app.page.number += 1;
+        app.page.left = i64::from(app.settings.page_size);
+        self.show_all = true;
+        let html = app.out.is_html() && !app.settings.markup.preformat;
+        match app.settings.new_page {
+            _ if html => {}
+            Some(0) => app.out.prompt("\u{c}"),
+            Some(n) => {
+                app.out.blank_lines(n as usize);
+                app.page.left -= i64::from(n);
+            }
+            None => {}
+        }
+        if app.titles.top.on {
+            for line in render_title(app, crate::titles::Place::Top) {
+                app.out.line(&line);
+                app.page.left -= 1;
+            }
+        }
+        if app.titles.header.on && app.page.number == 1 {
+            for line in render_title(app, crate::titles::Place::Header) {
+                app.out.line(&line);
+                app.page.left -= 1;
+            }
+            if app.titles.header.page {
+                return self.start_page(app);
+            }
+        }
+        if html {
+            let table = app.settings.markup.table.clone();
+            app.out.markup("<p>");
+            app.out.markup(&if table.is_empty() { "<table>".into() } else { format!("<table {table}>") });
+            self.html_table = true;
+        }
+        if app.settings.heading {
+            self.headings(app);
+        }
+        Ok(())
+    }
+
+    fn headings(&mut self, app: &mut SqlPlus) {
+        if self.html_table {
+            let cells: Vec<Vec<String>> = self.layouts.iter().map(|l| l.heading.clone()).collect();
+            self.html_row(app, &cells, "th");
+            return;
+        }
+        for line in &self.lines {
+            let headings: Vec<Vec<String>> = line.iter().map(|&i| self.layouts[i].heading_lines()).collect();
+            let height = headings.iter().map(Vec::len).max().unwrap_or(0);
+            let mut rows: Vec<Vec<String>> = (0..height)
+                .map(|row| {
+                    // Headings with fewer lines stand at the bottom.
+                    line.iter()
+                        .zip(&headings)
+                        .map(|(&i, h)| {
+                            (row + h.len())
+                                .checked_sub(height)
+                                .map_or_else(|| " ".repeat(self.layouts[i].width), |r| h[r].clone())
+                        })
+                        .collect()
+                })
+                .collect();
+            if let Some(c) = app.settings.underline {
+                rows.push(line.iter().map(|&i| c.to_string().repeat(self.layouts[i].width)).collect());
+            }
+            for row in rows {
+                app.out.line(&row.join(&app.settings.column_separator));
+                app.page.left -= 1;
+            }
+        }
+    }
+
+    // ---- Lines --------------------------------------------------------------------------------------------------
+
+    /// Places the cells of a row beside each other.
+    fn assemble(&self, cells: &[Vec<String>], s: &Settings) -> Vec<String> {
+        let mut out = Vec::new();
+        for line in &self.lines {
+            let height = line.iter().map(|&i| cells[i].len()).max().unwrap_or(0);
+            for row in 0..height {
+                let parts: Vec<String> = line
+                    .iter()
+                    .map(|&i| cells[i].get(row).cloned().unwrap_or_else(|| " ".repeat(self.layouts[i].width)))
+                    .collect();
+                out.push(parts.join(&s.column_separator));
+            }
+        }
+        out
+    }
+
+    fn html_row(&self, app: &mut SqlPlus, cells: &[Vec<String>], tag: &str) {
+        app.out.markup("<tr>");
+        for &i in self.lines.iter().flatten() {
+            let layout = &self.layouts[i];
+            app.out.markup(&match tag {
+                "th" => "<th scope=\"col\">".to_string(),
+                _ if layout.numeric => "<td align=\"right\">".to_string(),
+                _ => format!("<{tag}>"),
+            });
+            let separator = if tag == "th" { "\n<br>\n" } else { "\n" };
+            let text = cells[i]
+                .iter()
+                .map(|l| if layout.numeric { l.as_str() } else { l.trim_end() })
+                .collect::<Vec<_>>()
+                .join(separator);
+            let map = layout.entity_map.unwrap_or(app.settings.markup.entity_map);
+            let text = if text.trim().is_empty() {
+                "&nbsp;".into()
+            } else if map && tag != "th" {
+                escape_html(&text)
+            } else {
+                text
+            };
+            app.out.markup(&text);
+            app.out.markup(&format!("</{tag}>"));
+        }
+        app.out.markup("</tr>");
+        app.page.left -= 1;
+    }
+
+    fn end_html_table(&mut self, app: &mut SqlPlus) {
+        if std::mem::take(&mut self.html_table) {
+            app.out.markup("</table>");
+            app.out.markup("<p>");
+        }
+    }
+
+    /// Stores values in the variables named with `NEW_VALUE` and `OLD_VALUE`.
+    fn set_variables(&self, app: &mut SqlPlus, fields: &[Field]) {
+        for (i, layout) in self.layouts.iter().enumerate() {
+            let mut set = |variable: &Option<String>, f: &Field| {
+                if let Some(name) = variable {
+                    let text = if layout.numeric { format!("{:>1$}", f.text, layout.width) } else { f.text.clone() };
+                    app.defines.set_text(name, if matches!(f.value, Value::Null) { String::new() } else { text });
+                }
+            };
+            set(&layout.new_value, &fields[i]);
+            if let Some(previous) = self.previous.get(i) {
+                set(&layout.old_value, previous);
+            }
+        }
+    }
+}
+
+/// Distributes the columns over output lines. Without wrapping, the first column that does not fit is returned.
+fn arrange(layouts: &[Layout], s: &Settings) -> (Vec<Vec<usize>>, Option<usize>) {
+    let gap = s.column_separator.chars().count();
+    let mut lines: Vec<Vec<usize>> = Vec::new();
+    let mut used = 0;
+    let mut new_line = true;
+    for (i, layout) in layouts.iter().enumerate().filter(|(_, l)| l.print) {
+        let fits = used + gap + layout.width <= s.line_size as usize;
+        if !new_line && !layout.starts_line && !fits && !s.wrap {
+            return (lines, Some(i));
+        }
+        if new_line || layout.starts_line || !fits {
+            lines.push(Vec::new());
+            used = 0;
+        } else {
+            used += gap;
+        }
+        lines.last_mut().expect("a line was just added").push(i);
+        used += layout.width;
+        new_line = layout.ends_line;
+    }
+    (lines, None)
+}
+
+/// The breaks that concern the query, with the computations on them.
+fn groups(app: &SqlPlus, layouts: &[Layout]) -> Vec<Group> {
+    let find = |name: &str| {
+        layouts.iter().position(|l| {
+            let alias = app.columns.active(&l.column.name).and_then(|c| c.alias.as_deref());
+            l.column.name.eq_ignore_ascii_case(name) || alias.is_some_and(|a| a.eq_ignore_ascii_case(name))
+        })
+    };
+    let mut groups = Vec::new();
+    for spec in &app.breaks {
+        let column = match &spec.on {
+            BreakOn::Column(name) => match find(name) {
+                Some(i) => Some(i),
+                None => continue,
+            },
+            _ => None,
+        };
+        let same =
+            |on: &BreakOn| on == &spec.on || matches!((on, column), (BreakOn::Column(name), Some(i)) if find(name) == Some(i));
+        let computes = app
+            .computes
+            .iter()
+            .filter(|c| same(&c.on))
+            .filter_map(|c| Some((c.clone(), find(&c.of)?, Accumulator::default())))
+            .collect();
+        groups.push(Group { spec: spec.clone(), column, computes });
+    }
+    groups
+}
+
+/// Text of a value in its column, not yet wrapped.
+fn text(app: &mut SqlPlus, value: &Value, position: usize, layout: &Layout) -> Outcome<String> {
+    match (value, &layout.model) {
+        (Value::Null, _) => Ok(layout.null.clone()),
+        (Value::Cursor(_), _) => {
+            let number = position + 1;
+            Ok(format!("CURSOR STATEMENT : {number}"))
+        }
+        (Value::Number(n), Some(Format::Number(model))) => Ok(app.localize(format_number(n, model))),
+        (Value::Number(n), Some(Format::Date)) => Ok(julian_date(n)),
+        (Value::Float(_) | Value::Double(_), Some(Format::Number(model))) => {
+            let n = Number::from_f64(value.get::<f64>()?)?;
+            Ok(app.localize(format_number(&n, model)))
+        }
+        _ => app.value_text(value, &layout.column, layout.width),
+    }
+}
+
+/// `MM/DD/YY` of a Julian day number.
+fn julian_date(n: &Number) -> String {
+    let date = n.to_i128().ok().and_then(|n| oraclient::Timestamp::from_text(&n.to_string(), "J").ok());
+    date.and_then(|d| d.to_text("MM/DD/YY").ok()).unwrap_or_else(|| "#".repeat(8))
+}
+
+/// Lines of a title on the current page.
+fn render_title(app: &SqlPlus, place: crate::titles::Place) -> Vec<String> {
+    use crate::titles::Place;
+    let title = match place {
+        Place::Top => &app.titles.top,
+        Place::Bottom => &app.titles.bottom,
+        Place::Header => &app.titles.header,
+        Place::Footer => &app.titles.footer,
+    };
+    let variable = |name: &str| {
+        let (first, second) = name.split_once('.').unwrap_or((name, ""));
+        if !first.eq_ignore_ascii_case("sql") {
+            return TitleValue::Text(app.defines.get(name).map_or_else(|| name.to_string(), |v| v.text().to_string()));
+        }
+        match second.to_ascii_lowercase().as_str() {
+            "pno" => TitleValue::Number(Number::from(app.page.number as i64)),
+            "lno" => TitleValue::Number(Number::from(app.page.line_number(&app.settings))),
+            "release" => TitleValue::Text(app.release()),
+            "sqlcode" => TitleValue::Number(Number::from(app.sqlcode as i64)),
+            "user" => TitleValue::Text(app.user()),
+            _ => TitleValue::Text(name.to_string()),
+        }
+    };
+    let date = (place == Place::Top).then(|| crate::timing::today("%a %b %d"));
+    let values = TitleValues { page: app.page.number, line_size: app.settings.line_size as usize, variable: &variable };
+    title.render(&values, date.as_deref(), &app.buffer.text(), app.settings.heading_separator)
+}

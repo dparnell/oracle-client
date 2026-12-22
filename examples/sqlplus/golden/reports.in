@@ -1,0 +1,99 @@
+set markup html on
+prompt a < b & c "q"
+column a
+define x = "<y>"
+define x
+show lines
+set lines x
+list
+select 1
+foo
+.
+list
+prompt
+set markup html preformat on
+prompt a<b
+show lines
+set markup html off
+column a format 999.99
+column a format $99
+column a format fm999
+column a format 0999
+column a format 9999EEEE
+column a format 99MI
+column a format S99
+column a format 99PR
+column a format XXX
+column a format TM
+column a format RN
+column a format L99
+column a format 9,999
+column a format B99
+column a format 99V9
+column a format DATE
+column a format d
+column a format a2000
+column a format a32767
+column a format a32768
+column a format A
+column a format 99X
+column a format 0
+column a format 9.9.9
+column a format ''
+column a format "a10"
+column a hea foo bar
+column a print
+column a
+column a null
+column a just center
+column a just right
+column a
+column a new_v x
+column a clear
+column a new_v x
+column a
+column a temp poss
+column a
+column a on
+column a hea "it's"
+column a
+column a hea 'x"y'
+column a
+break on a on a skip 3
+break
+break on report skip page
+break
+break on row skip page on a
+break
+break on a skip page dup
+break
+clear breaks columns
+clear computes
+clear buffer x
+clear foo buffer
+compute sum of a on b label x
+compute sum lab "a b" of a on b
+compute
+compute sum of a on b
+compute
+compute SUM of A on B
+compute
+compute sum of a,c on b,d
+compute
+compute minimum maxi std of "Q R" on "S T"
+compute
+compute a
+compute su of a on b
+clear comp
+btitle off
+btitle center 'x' -
+right 'y'
+btitle
+ttitle 'a' foo
+ttitle
+ttitle center
+ttitle center &x
+ttitle
+repfooter off
+repfooter page
+repfooter

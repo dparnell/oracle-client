@@ -1,0 +1,84 @@
+define
+define x
+define x = 5
+define x
+define x=hello world
+define x
+define x='hello  world'
+define x
+define x="a 'b' c"
+define x
+define y=
+define y=''
+define y
+def 9x = 3
+define a-b = 3
+define abcdefghijklmnopqrstuvwxyzabcdefghi = 3
+undefine x
+define x
+undefine x
+undefine
+undefine y zz
+prompt &x done
+q1
+prompt &x done
+q2
+prompt &&x..txt &x
+q3
+prompt &x.done &X
+define x
+set verify off
+prompt &x
+set escape \
+prompt a \& b \&x &x
+set define ^
+prompt &x ^x
+set define off
+prompt &x ^x
+set define on
+show define
+set define &
+define _user
+prompt &_user &_date &_connect_identifier
+select '&x' from
+dual &x
+
+set verify on
+select '&x' from
+dual &x
+
+l
+set concat #
+prompt &x#abc &x.abc
+set concat .
+accept v
+accept v prompt 'give: '
+val1
+define v
+accept v number prompt 'num: '
+abc
+12
+define v
+accept v number format '999' default 7 prompt 'num: '
+1234
+123
+define v
+accept v date format 'YYYY-MM-DD' prompt "date: "
+foo
+2020-01-02
+define v
+accept v char format 'A3' prompt p>
+abcdef
+abc
+define v
+accept v noprompt
+qq
+define v
+accept v prompt 'pw' hide
+secret
+define v
+accept 1x
+accept v default dd
+
+define v
+accept v foo

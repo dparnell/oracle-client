@@ -1,0 +1,47 @@
+DEFINE _DATE	       = "22-DEC-26" (CHAR)
+DEFINE _CONNECT_IDENTIFIER = "" (CHAR)
+DEFINE _USER	       = "" (CHAR)
+DEFINE _PRIVILEGE      = "" (CHAR)
+DEFINE _SQLPLUS_RELEASE = "1102000400" (CHAR)
+DEFINE _EDITOR	       = "Notepad" (CHAR)
+SP2-0135: symbol x is UNDEFINED
+DEFINE X	       = "5" (CHAR)
+DEFINE X	       = "hello" (CHAR)
+DEFINE X	       = "hello  world" (CHAR)
+DEFINE X	       = "a 'b' c" (CHAR)
+SP2-0137: DEFINE requires a value following equal sign
+DEFINE Y	       = "" (CHAR)
+SP2-0136: DEFINE requires an equal sign (=)
+SP2-0318: symbol name beginning "abcde..." is too long (max 30)
+SP2-0553: Illegal variable name "".
+SP2-0135: symbol x is UNDEFINED
+Enter value for x: q1 done
+Enter value for x: q2 done
+Enter value for x: q3.txt q3
+q3done q3
+DEFINE X	       = "q3" (CHAR)
+q3
+a & b &x q3
+&x q3
+&x ^x
+define "&" (hex 26)
+SP2-0317: expected symbol name is missing
+DEFINE _USER	       = "" (CHAR)
+22-DEC-26
+  1  select '&x' from
+  2* dual &x
+q3abc q3.abc
+SP2-0042: unknown command "val1" - rest of line ignored.
+DEFINE V	       = "accept v prompt 'give: '" (CHAR)
+num: SP2-0425: "abc" is not a valid NUMBER
+num: DEFINE V	       =	 12 (NUMBER)
+num: SP2-0598: "1234" does not match input format "999"
+num: DEFINE V	       =	123 (NUMBER)
+date: SP2-0685: The date "foo" is invalid or format mismatched "YYYY-MM-DD"
+date: DEFINE V	       = "2020-01-02" (CHAR)
+p>SP2-0598: "abcdef" does not match input format "A3"
+p>DEFINE V	       = "abc" (CHAR)
+DEFINE V	       = "qq" (CHAR)
+pwDEFINE V	       = "secret" (CHAR)
+DEFINE V	       = "secret" (CHAR)
+SP2-0003: Ill-formed ACCEPT command starting as foo

@@ -1,0 +1,118 @@
+column
+break
+compute
+ttitle
+btitle
+repheader
+column a
+column a format a10 heading 'x|y' justify center null '-' noprint
+column a
+column a clear
+column a
+column b format 999.99 head B wrapped new_value nv old_value ov
+column b
+column c like b
+column c
+column c off
+column c
+column c on
+column c foo
+column c format x
+column c format a
+column c format aa
+column c format a0
+column c format 9x9
+column c truncated
+column c word_wrapped
+column c alias d
+column d
+column c fold_before fold_after newline
+column c
+column e like nope
+column e entmap off
+column e
+column e heading
+column e format
+column e justify x
+column e jus l
+column e default
+column f heading "a b" for a5
+column "Quoted Name" format a3
+column a*b format 99
+column sum(sal) format 99
+column sum(sal)
+column noprint noprint
+column ? 
+column
+clear columns
+column
+break on a
+break
+break on a skip 1 on b skip page dup on report on row skip 2
+break
+break on a page
+break
+break on a nodup skip 1 on b duplicates
+break
+break foo
+break on
+break on a skip x
+break on a skip
+break by a
+break across a
+break
+clear breaks
+break
+break on (a) on a+b skip 1
+break
+compute sum of a on b
+compute
+compute sum avg count min max number std var of a c on b
+compute
+compute sum label 'Total' avg label Average of a on report
+compute
+compute sum of x y on report row
+compute
+compute foo
+compute sum
+compute sum of
+compute sum of a
+compute sum on b
+compute label x sum of a on b
+compute sum label of a on b
+compute sum sum of a on b
+compute sum of a on b on c
+compute count of a on b on c d
+compute
+clear computes
+compute
+clear foo
+clear
+clear buffer
+clear timing
+clear sql
+clear screen
+ttitle 'hello'
+ttitle
+ttitle left 'a' center "b" right 'c' skip 1 col 5 'x' tab 3 bold format 999 sql.pno
+ttitle
+ttitle off
+ttitle
+ttitle on
+ttitle
+ttitle foo
+ttitle
+ttitle left
+ttitle skip x 'a'
+ttitle 'abc
+ttitle col x
+btitle on
+btitle
+repheader page 'x' skip 2
+repheader
+repheader page
+repheader
+repheader off
+repfooter 'foot' left bar
+repfooter
+show all

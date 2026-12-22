@@ -1,0 +1,407 @@
+COLUMN	 NAME_COL_PLUS_SHOW_EDITION ON
+HEADING  'EDITION'
+FORMAT	 a30
+word_wrap 
+
+COLUMN	 result_plus_xquery ON
+HEADING  'Result Sequence'
+
+COLUMN	 other_plus_exp ON
+FORMAT	 a44
+
+COLUMN	 other_tag_plus_exp ON
+FORMAT	 a29
+
+COLUMN	 object_node_plus_exp ON
+FORMAT	 a8
+
+COLUMN	 plan_plus_exp ON
+FORMAT	 a60
+
+COLUMN	 parent_id_plus_exp ON
+HEADING  'p'
+FORMAT	 990
+
+COLUMN	 id_plus_exp ON
+HEADING  'i'
+FORMAT	 990
+
+COLUMN	 droptime_plus_show_recyc ON
+HEADING  'DROP TIME'
+FORMAT	 a19
+
+COLUMN	 objtype_plus_show_recyc ON
+HEADING  'OBJECT TYPE'
+FORMAT	 a12
+
+COLUMN	 objectname_plus_show_recyc ON
+HEADING  'RECYCLEBIN NAME'
+FORMAT	 a30
+
+COLUMN	 origname_plus_show_recyc ON
+HEADING  'ORIGINAL NAME'
+FORMAT	 a16
+
+COLUMN	 SID_COL_PLUS_SHOW_SPPARAM ON
+HEADING  'SID'
+FORMAT	 a8
+word_wrap 
+
+COLUMN	 VALUE_COL_PLUS_SHOW_SPPARAM ON
+HEADING  'VALUE'
+FORMAT	 a28
+word_wrap 
+
+COLUMN	 NAME_COL_PLUS_SHOW_SPPARAM ON
+HEADING  'NAME'
+FORMAT	 a29
+word_wrap 
+
+COLUMN	 value_col_plus_show_param ON
+HEADING  'VALUE'
+FORMAT	 a30
+
+COLUMN	 name_col_plus_show_param ON
+HEADING  'NAME'
+FORMAT	 a36
+
+COLUMN	 units_col_plus_show_sga ON
+FORMAT	 a15
+
+COLUMN	 name_col_plus_show_sga ON
+FORMAT	 a24
+
+COLUMN	 ERROR ON
+FORMAT	 A65
+word_wrap 
+
+COLUMN	 LINE/COL ON
+FORMAT	 A8
+
+COLUMN	 ROWLABEL ON
+FORMAT	 A15
+SP2-0015: no break(s) defined
+SP2-0080: no COMPUTES currently defined
+ttitle OFF and is the first few characters of the next SELECT statement
+btitle OFF and is the first few characters of the next SELECT statement
+repheader OFF and is NULL
+SP2-0046: COLUMN 'a' not defined
+COLUMN	 a ON
+HEADING  'x|y' headsep '|'
+FORMAT	 a10
+NULL	 '-'
+JUSTIFY center NOPRINT 
+SP2-0046: COLUMN 'a' not defined
+COLUMN	 b ON
+HEADING  'B'
+FORMAT	 999.99
+OLD_VALUE ov
+NEW_VALUE nv
+wrap 
+COLUMN	 c ON
+HEADING  'B'
+FORMAT	 999.99
+OLD_VALUE ov
+NEW_VALUE nv
+wrap 
+COLUMN	 c OFF
+HEADING  'B'
+FORMAT	 999.99
+OLD_VALUE ov
+NEW_VALUE nv
+wrap 
+SP2-0158: unknown COLUMN option "foo"
+SP2-0246: Illegal FORMAT string "a"
+SP2-0246: Illegal FORMAT string "aa"
+SP2-0246: Illegal FORMAT string "a0"
+SP2-0246: Illegal FORMAT string "9x9"
+COLUMN	 c ON
+ALIAS	 d
+HEADING  'B'
+FORMAT	 x
+OLD_VALUE ov
+NEW_VALUE nv
+word_wrap 
+COLUMN	 c ON
+ALIAS	 d
+HEADING  'B'
+FORMAT	 x
+OLD_VALUE ov
+NEW_VALUE nv
+FOLD_BEFORE 1 FOLD_AFTER 1 word_wrap 
+SP2-0052: like COLUMN 'nope' not defined
+COLUMN	 e ON
+ENTMAP	 OFF
+SP2-0311: string expected but not found
+SP2-0311: string expected but not found
+SP2-0158: unknown COLUMN JUSTIFY option "x"
+COLUMN	 sum(sal) ON
+FORMAT	 99
+SP2-0176: Option ? is invalid
+COLUMN	 noprint ON
+NOPRINT 
+
+COLUMN	 sum(sal) ON
+FORMAT	 99
+
+COLUMN	 a*b ON
+FORMAT	 99
+
+COLUMN	 Quoted Name ON
+FORMAT	 a3
+
+COLUMN	 f ON
+HEADING  'a b'
+FORMAT	 a5
+
+COLUMN	 e ON
+
+COLUMN	 c ON
+ALIAS	 d
+HEADING  'B'
+FORMAT	 x
+OLD_VALUE ov
+NEW_VALUE nv
+FOLD_BEFORE 1 FOLD_AFTER 1 word_wrap 
+
+COLUMN	 b ON
+HEADING  'B'
+FORMAT	 999.99
+OLD_VALUE ov
+NEW_VALUE nv
+wrap 
+
+COLUMN	 NAME_COL_PLUS_SHOW_EDITION ON
+HEADING  'EDITION'
+FORMAT	 a30
+word_wrap 
+
+COLUMN	 result_plus_xquery ON
+HEADING  'Result Sequence'
+
+COLUMN	 other_plus_exp ON
+FORMAT	 a44
+
+COLUMN	 other_tag_plus_exp ON
+FORMAT	 a29
+
+COLUMN	 object_node_plus_exp ON
+FORMAT	 a8
+
+COLUMN	 plan_plus_exp ON
+FORMAT	 a60
+
+COLUMN	 parent_id_plus_exp ON
+HEADING  'p'
+FORMAT	 990
+
+COLUMN	 id_plus_exp ON
+HEADING  'i'
+FORMAT	 990
+
+COLUMN	 droptime_plus_show_recyc ON
+HEADING  'DROP TIME'
+FORMAT	 a19
+
+COLUMN	 objtype_plus_show_recyc ON
+HEADING  'OBJECT TYPE'
+FORMAT	 a12
+
+COLUMN	 objectname_plus_show_recyc ON
+HEADING  'RECYCLEBIN NAME'
+FORMAT	 a30
+
+COLUMN	 origname_plus_show_recyc ON
+HEADING  'ORIGINAL NAME'
+FORMAT	 a16
+
+COLUMN	 SID_COL_PLUS_SHOW_SPPARAM ON
+HEADING  'SID'
+FORMAT	 a8
+word_wrap 
+
+COLUMN	 VALUE_COL_PLUS_SHOW_SPPARAM ON
+HEADING  'VALUE'
+FORMAT	 a28
+word_wrap 
+
+COLUMN	 NAME_COL_PLUS_SHOW_SPPARAM ON
+HEADING  'NAME'
+FORMAT	 a29
+word_wrap 
+
+COLUMN	 value_col_plus_show_param ON
+HEADING  'VALUE'
+FORMAT	 a30
+
+COLUMN	 name_col_plus_show_param ON
+HEADING  'NAME'
+FORMAT	 a36
+
+COLUMN	 units_col_plus_show_sga ON
+FORMAT	 a15
+
+COLUMN	 name_col_plus_show_sga ON
+FORMAT	 a24
+
+COLUMN	 ERROR ON
+FORMAT	 A65
+word_wrap 
+
+COLUMN	 LINE/COL ON
+FORMAT	 A8
+
+COLUMN	 ROWLABEL ON
+FORMAT	 A15
+SP2-0045: * no COLUMN defined
+break on a nodup
+
+break on report nodup
+	  on a skip 1 nodup
+	  on b page  dup
+	  on row skip 2 nodup
+
+break on a page  nodup
+
+break on a skip 1 nodup
+	  on b dup
+
+SP2-0016: break specification must start with ON/BY or ACROSS keyword
+SP2-0017: missing column name after on keyword
+SP2-0158: unknown BREAK option "x"
+break on a nodup
+
+SP2-0015: no break(s) defined
+break on (a) nodup
+	  on a+b skip 1 nodup
+
+COMPUTE sum LABEL 'sum' OF a ON b
+COMPUTE sum LABEL 'sum' avg LABEL 'avg' count LABEL 'count' minimum LABEL 'minimum' maximum LABEL 'maximum' number LABEL 'number' std LABEL 'std' variance LABEL 'variance' OF a ON b
+COMPUTE sum LABEL 'sum' avg LABEL 'avg' count LABEL 'count' minimum LABEL 'minimum' maximum LABEL 'maximum' number LABEL 'number' std LABEL 'std' variance LABEL 'variance' OF c ON b
+COMPUTE sum LABEL 'sum' avg LABEL 'avg' count LABEL 'count' minimum LABEL 'minimum' maximum LABEL 'maximum' number LABEL 'number' std LABEL 'std' variance LABEL 'variance' OF a ON b
+COMPUTE sum LABEL 'sum' avg LABEL 'avg' count LABEL 'count' minimum LABEL 'minimum' maximum LABEL 'maximum' number LABEL 'number' std LABEL 'std' variance LABEL 'variance' OF c ON b
+COMPUTE sum LABEL 'Total' avg LABEL 'Average' OF a ON report
+COMPUTE sum LABEL 'sum' avg LABEL 'avg' count LABEL 'count' minimum LABEL 'minimum' maximum LABEL 'maximum' number LABEL 'number' std LABEL 'std' variance LABEL 'variance' OF a ON b
+COMPUTE sum LABEL 'sum' avg LABEL 'avg' count LABEL 'count' minimum LABEL 'minimum' maximum LABEL 'maximum' number LABEL 'number' std LABEL 'std' variance LABEL 'variance' OF c ON b
+COMPUTE sum LABEL 'Total' avg LABEL 'Average' OF a ON report
+COMPUTE sum LABEL 'sum' OF x ON report
+COMPUTE sum LABEL 'sum' OF x ON row
+COMPUTE sum LABEL 'sum' OF y ON report
+COMPUTE sum LABEL 'sum' OF y ON row
+SP2-0158: unknown COMPUTE option "foo"
+SP2-0088: missing ON or OFF keyword
+SP2-0088: missing ON keyword
+SP2-0088: missing ON keyword
+SP2-0088: missing OFF keyword
+SP2-0590: A COMPUTE function must appear before each LABEL keyword
+SP2-0158: unknown COMPUTE option "a"
+SP2-0083: warning: COMPUTE option sum specified 2 times
+SP2-0084: COMPUTE ON keyword specified already
+SP2-0084: COMPUTE ON keyword specified already
+COMPUTE sum LABEL 'sum' avg LABEL 'avg' count LABEL 'count' minimum LABEL 'minimum' maximum LABEL 'maximum' number LABEL 'number' std LABEL 'std' variance LABEL 'variance' OF c ON b
+COMPUTE sum LABEL 'Total' avg LABEL 'Average' OF a ON report
+COMPUTE sum LABEL 'sum' OF x ON report
+COMPUTE sum LABEL 'sum' OF x ON row
+COMPUTE sum LABEL 'sum' OF y ON report
+COMPUTE sum LABEL 'sum' OF y ON row
+COMPUTE sum LABEL 'sum' sum LABEL 'sum' OF a ON b
+SP2-0080: no COMPUTES currently defined
+SP2-0158: unknown CLEAR option "foo"
+
+ttitle ON and is the following 5 characters:
+hello
+ttitle ON and is the following 76 characters:
+left 'a' center "b" right 'c' skip 1 col 5 'x' tab 3 bold format 999 sql.pno
+ttitle OFF and is the following 76 characters:
+left 'a' center "b" right 'c' skip 1 col 5 'x' tab 3 bold format 999 sql.pno
+ttitle ON and is the following 76 characters:
+left 'a' center "b" right 'c' skip 1 col 5 'x' tab 3 bold format 999 sql.pno
+ttitle ON and is the following 3 characters:
+foo
+string "'abc" missing terminating quote (').
+SP2-0277: column value not valid
+btitle ON and is the first few characters of the next SELECT statement
+repheader ON page and is the following 10 characters:
+'x' skip 2
+repheader ON page and is the following 10 characters:
+'x' skip 2
+repfooter ON and is the following 15 characters:
+'foot' left bar
+appinfo is OFF and set to "SQL*Plus"
+arraysize 15
+autocommit OFF
+autoprint OFF
+autorecovery OFF
+autotrace OFF
+blockterminator "." (hex 2e)
+btitle ON and is the first few characters of the next SELECT statement
+cmdsep OFF
+colsep " "
+compatibility version NATIVE
+concat "." (hex 2e)
+copycommit 0
+COPYTYPECHECK is ON
+define "&" (hex 26)
+describe DEPTH 1 LINENUM OFF INDENT ON
+echo OFF
+editfile "afiedt.buf"
+embedded OFF
+escape OFF
+escchar OFF
+exitcommit ON
+FEEDBACK ON for 6 or more rows
+flagger OFF
+flush ON
+heading ON
+headsep "|" (hex 7c)
+instance "local"
+linesize 80
+lno 14
+loboffset 1
+logsource ""
+long 80
+longchunksize 80
+markup HTML OFF HEAD "<style type='text/css'> body {font:10pt Arial,Helvetica,sans-serif; color:black; background:White;} p {font:10pt Arial,Helvetica,sans-serif; color:black; background:White;} table,tr,td {font:10pt Arial,Helvetica,sans-serif; color:Black; background:#f7f7e7; padding:0px 0px 0px 0px; margin:0px 0px 0px 0px;} th {font:bold 10pt Arial,Helvetica,sans-serif; color:#336699; background:#cccc99; padding:0px 0px 0px 0px;} h1 {font:16pt Arial,Helvetica,Geneva,sans-serif; color:#336699; background-color:White; border-bottom:1px solid #cccc99; margin-top:0pt; margin-bottom:0pt; padding:0px 0px 0px 0px;-
+} h2 {font:bold 10pt Arial,Helvetica,Geneva,sans-serif; color:#336699; background-color:White; margin-top:4pt; margin-bottom:0pt;} a {font:9pt Arial,Helvetica,sans-serif; color:#663300; background:#ffffff; margin-top:0pt; margin-bottom:0pt; vertical-align:top;}</style><title>SQL*Plus Report</title>" BODY "" TABLE "border='1' width='90%' align='center' summary='Script output'" SPOOL OFF ENTMAP ON PREFORMAT OFF
+newpage 1
+null ""
+numformat ""
+numwidth 10
+pagesize 14
+PAUSE is OFF
+pno 0
+recsep WRAP
+recsepchar " " (hex 20)
+release 0
+repfooter ON and is the following 15 characters:
+'foot' left bar
+repheader OFF page and is the following 10 characters:
+'x' skip 2
+securedcol is OFF
+serveroutput OFF
+shiftinout INVISIBLE
+showmode OFF
+spool OFF
+sqlblanklines OFF
+sqlcase MIXED
+sqlcode 0
+sqlcontinue "> "
+sqlnumber ON
+sqlpluscompatibility 11.2.0
+sqlprefix "#" (hex 23)
+sqlprompt "SQL> "
+sqlterminator ";" (hex 3b)
+suffix "sql"
+tab ON
+termout ON
+timing OFF
+trimout ON
+trimspool OFF
+ttitle ON and is the following 10 characters:
+skip x 'a'
+underline "-" (hex 2d)
+USER is ""
+verify ON
+wrap : lines will be wrapped
+xmloptimizationcheck OFF
+errorlogging is OFF

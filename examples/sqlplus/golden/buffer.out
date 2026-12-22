@@ -1,0 +1,185 @@
+Enter value for b: a prompt a &
+Enter value for b: Enter value for c: a prompt a &. b def x = 1
+Enter value for x: Enter value for x: Enter value for x: prompt &&x &x_y.noprompt &9
+SP2-0042: unknown command "nine" - rest of line ignored.
+Enter value for x: Enter value for x: "select 1" 'from dual'
+SP2-0223: No lines in SQL buffer.
+SP2-0223: No lines in SQL buffer.
+SP2-0223: No lines in SQL buffer.
+SP2-0223: No lines in SQL buffer.
+SP2-0223: No lines in SQL buffer.
+SP2-0223: No lines in SQL buffer.
+SP2-0223: No lines in SQL buffer.
+  1* text
+SP2-0023: String not found.
+  1* text
+SP2-0023: String not found.
+  1* text
+  1  (foo
+  2* bar)
+SP2-0023: String not found.
+  1  (foo
+  2* bar)
+SP2-0023: String not found.
+  1  (foo
+  2* bar)
+SP2-0023: String not found.
+  1  (foo
+  2* bar)
+SP2-0023: String not found.
+  1  (foo
+  2* bar)
+SP2-0023: String not found.
+  2* bbr)
+  1  (foo
+  2* bbr)
+SP2-0223: No lines in SQL buffer.
+SP2-0640: Not connected
+SP2-0641: "EXECUTE" requires connection to server
+SP2-0640: Not connected
+SP2-0641: "EXECUTE" requires connection to server
+SP2-0640: Not connected
+SP2-0641: "EXECUTE" requires connection to server
+SP2-0640: Not connected
+SP2-0641: "PRINT" requires connection to server
+SP2-0640: Not connected
+  1* select 1; select 2
+SP2-0640: Not connected
+  1* select 1;
+SP2-0640: Not connected
+  1* select 1
+  1* select
+  1  begin null; end;
+  2*
+SP2-0640: Not connected
+  1* create table t (
+  1  create or	 replace   function f return
+  2* x;
+  1  create
+  2  function f
+  3* x;
+  1  create or replace and resolve java class
+  2* x;
+SP2-0640: Not connected
+  1  create or replace force view v as
+  2* x
+SP2-0640: Not connected
+  1   select 1
+  2* from dual
+SP2-0640: Not connected
+  1* select 1  from dual
+SP2-0640: Not connected
+  1    select 5
+  2*   from dual
+inline
+SP2-0640: Not connected
+  1  select 1
+  2* from dual
+  1  select 1
+  2* rem not comment
+SP2-0640: Not connected
+  1  select 1
+  2
+  3* from dual
+SP2-0640: Not connected
+  1  select 1;
+  2* from dual
+a
+b
+linesize 80
+pagesize 14
+SP2-0640: Not connected
+  1* select 'a' from "x"
+aBc
+  1  select 1
+  2* .
+here
+  1  begin
+  2  null;
+  3* ;
+SP2-0640: Not connected
+  1  with x as (
+  2  select 1)
+  3*
+SP2-0640: Not connected
+SP2-0641: "EXECUTE" requires connection to server
+long 80
+longchunksize 80
+linesize 80
+linesize 80
+appinfo is OFF and set to "SQL*Plus"
+arraysize 15
+autocommit OFF
+autoprint OFF
+autorecovery OFF
+autotrace OFF
+blockterminator "." (hex 2e)
+btitle OFF and is the first few characters of the next SELECT statement
+cmdsep OFF
+colsep " "
+compatibility version NATIVE
+concat "." (hex 2e)
+copycommit 0
+COPYTYPECHECK is ON
+define "&" (hex 26)
+describe DEPTH 1 LINENUM OFF INDENT ON
+echo OFF
+editfile "afiedt.buf"
+embedded OFF
+escape OFF
+escchar OFF
+exitcommit ON
+FEEDBACK ON for 6 or more rows
+flagger OFF
+flush ON
+heading ON
+headsep "|" (hex 7c)
+instance "local"
+linesize 80
+lno 14
+loboffset 1
+logsource ""
+long 80
+longchunksize 80
+markup HTML OFF HEAD "<style type='text/css'> body {font:10pt Arial,Helvetica,sans-serif; color:black; background:White;} p {font:10pt Arial,Helvetica,sans-serif; color:black; background:White;} table,tr,td {font:10pt Arial,Helvetica,sans-serif; color:Black; background:#f7f7e7; padding:0px 0px 0px 0px; margin:0px 0px 0px 0px;} th {font:bold 10pt Arial,Helvetica,sans-serif; color:#336699; background:#cccc99; padding:0px 0px 0px 0px;} h1 {font:16pt Arial,Helvetica,Geneva,sans-serif; color:#336699; background-color:White; border-bottom:1px solid #cccc99; margin-top:0pt; margin-bottom:0pt; padding:0px 0px 0px 0px;-
+} h2 {font:bold 10pt Arial,Helvetica,Geneva,sans-serif; color:#336699; background-color:White; margin-top:4pt; margin-bottom:0pt;} a {font:9pt Arial,Helvetica,sans-serif; color:#663300; background:#ffffff; margin-top:0pt; margin-bottom:0pt; vertical-align:top;}</style><title>SQL*Plus Report</title>" BODY "" TABLE "border='1' width='90%' align='center' summary='Script output'" SPOOL OFF ENTMAP ON PREFORMAT OFF
+newpage 1
+null ""
+numformat ""
+numwidth 10
+pagesize 14
+PAUSE is OFF
+pno 0
+recsep WRAP
+recsepchar " " (hex 20)
+release 0
+repfooter OFF and is NULL
+repheader OFF and is NULL
+securedcol is OFF
+serveroutput OFF
+shiftinout INVISIBLE
+showmode OFF
+spool OFF
+sqlblanklines OFF
+sqlcase MIXED
+sqlcode 0
+sqlcontinue "> "
+sqlnumber ON
+sqlpluscompatibility 11.2.0
+sqlprefix "#" (hex 23)
+sqlprompt "SQL> "
+sqlterminator ";" (hex 3b)
+suffix "sql"
+tab ON
+termout ON
+timing OFF
+trimout ON
+trimspool OFF
+ttitle OFF and is the first few characters of the next SELECT statement
+underline "-" (hex 2d)
+USER is ""
+verify ON
+wrap : lines will be wrapped
+xmloptimizationcheck OFF
+errorlogging is OFF
+SP2-0158: unknown SHOW option "foo"

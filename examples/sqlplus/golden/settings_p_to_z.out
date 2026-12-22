@@ -1,0 +1,681 @@
+[set linesize]
+SP2-0267: linesize option 0 out of range (1 through 32767)
+linesize 80
+[set linesize 0]
+SP2-0267: linesize option 0 out of range (1 through 32767)
+linesize 80
+[set linesize 1]
+linesize 1
+[set linesize 32767]
+linesize 32767
+[set linesize 32768]
+SP2-0267: linesize option 32768 out of range (1 through 32767)
+linesize 32767
+[set linesize x]
+SP2-0268: linesize option not a valid number
+linesize 32767
+[set linesize 80]
+linesize 80
+[set linesize -5]
+SP2-0267: linesize option -5 out of range (1 through 32767)
+linesize 80
+[set linesize 8.5]
+SP2-0268: linesize option not a valid number
+linesize 80
+[set loboffset]
+SP2-0267: loboffset option 0 out of range (1 through 2000000000)
+loboffset 1
+[set loboffset 0]
+SP2-0267: loboffset option 0 out of range (1 through 2000000000)
+loboffset 1
+[set loboffset 5]
+loboffset 5
+[set loboffset x]
+SP2-0268: loboffset option not a valid number
+loboffset 5
+[set loboffset 1]
+loboffset 1
+[set logsource]
+logsource ""
+[set logsource foo]
+logsource "foo"
+[set logsource ""]
+logsource ""
+[set long]
+SP2-0267: long option 0 out of range (1 through 2000000000)
+long 80
+[set long 0]
+SP2-0267: long option 0 out of range (1 through 2000000000)
+long 80
+[set long 1]
+long 1
+[set long 2000000000]
+long 2000000000
+[set long 2000000001]
+SP2-0267: long option 2000000001 out of range (1 through 2000000000)
+long 2000000000
+[set long x]
+SP2-0268: long option not a valid number
+long 2000000000
+[set long 80]
+long 80
+[set longchunksize]
+SP2-0267: longchunksize option 0 out of range (1 through 2000000000)
+longchunksize 80
+[set longchunksize 0]
+SP2-0267: longchunksize option 0 out of range (1 through 2000000000)
+longchunksize 80
+[set longchunksize 1]
+longchunksize 1
+[set longchunksize 99999999999]
+SP2-0268: longchunksize option not a valid number
+longchunksize 1
+[set longchunksize 80]
+longchunksize 80
+[set maxdata 5]
+SP2-0267: maxdata option 5 out of range (500 through 60000)
+maxdata 0
+[set maxdata x]
+SP2-0268: maxdata option not a valid number
+maxdata 0
+[set newpage]
+newpage 0
+[set newpage 0]
+newpage 0
+[set newpage none]
+newpage NONE
+[set newpage 1000]
+SP2-0267: newpage option 1000 out of range (0 through 999)
+newpage NONE
+[set newpage 999]
+newpage 999
+[set newpage x]
+SP2-0158: unknown SET newpage option "x"
+Usage: SET NEWP[AGE] { 1 | n | NONE }
+newpage 999
+[set newpage -1]
+SP2-0267: newpage option -1 out of range (0 through 999)
+newpage 999
+[set newpage 1]
+newpage 1
+[set null]
+SP2-0311: string expected but not found
+null ""
+[set null x]
+null "x"
+[set null 'a b']
+null "a b"
+[set null "q"]
+null "q"
+[set null "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx]
+string beginning ""xxxxxxxxx..." is too long. maximum size is 50 characters.
+null "q"
+[set null '']
+null ""
+[set numformat]
+SP2-0311: string expected but not found
+numformat ""
+[set numformat 999]
+numformat "999"
+[set numformat x]
+numformat "x"
+[set numformat "$99"]
+numformat "$99"
+[set numformat ""]
+numformat ""
+[set numwidth]
+SP2-0267: numwidth option 0 out of range (2 through 50)
+numwidth 10
+[set numwidth 1]
+SP2-0267: numwidth option 1 out of range (2 through 50)
+numwidth 10
+[set numwidth 2]
+numwidth 2
+[set numwidth 50]
+numwidth 50
+[set numwidth 51]
+SP2-0267: numwidth option 51 out of range (2 through 50)
+numwidth 50
+[set numwidth 128]
+SP2-0267: numwidth option 128 out of range (2 through 50)
+numwidth 50
+[set numwidth 129]
+SP2-0267: numwidth option 129 out of range (2 through 50)
+numwidth 50
+[set numwidth x]
+SP2-0268: numwidth option not a valid number
+numwidth 50
+[set numwidth 10]
+numwidth 10
+[set pagesize]
+pagesize 0
+[set pagesize 0]
+pagesize 0
+[set pagesize 1]
+pagesize 1
+[set pagesize 2]
+pagesize 2
+[set pagesize 50000]
+pagesize 50000
+[set pagesize 50001]
+SP2-0267: pagesize option 50001 out of range (0 through 50000)
+pagesize 50000
+[set pagesize x]
+SP2-0268: pagesize option not a valid number
+pagesize 50000
+[set pagesize 14]
+pagesize 14
+[set pause on]
+PAUSE is ON and set to ""
+[set pause off]
+PAUSE is OFF
+[set pause text]
+PAUSE is OFF
+[set pause "a b"]
+PAUSE is OFF
+[set pause on]
+PAUSE is ON and set to "a b"
+[set pause off]
+PAUSE is OFF
+[set pause x y]
+SP2-0158: unknown SET option "y"
+PAUSE is OFF
+[set recsep]
+SP2-0281: recsep missing set option
+recsep WRAP
+[set recsep each]
+recsep EACH
+[set recsep wrap]
+recsep WRAP
+[set recsep off]
+recsep OFF
+[set recsep ea]
+recsep EACH
+[set recsep wr]
+recsep WRAP
+[set recsep x]
+SP2-0158: unknown SET recsep option "x"
+recsep WRAP
+[set recsepchar]
+SP2-0311: string expected but not found
+recsepchar " " (hex 20)
+[set recsepchar *]
+recsepchar "*" (hex 2a)
+[set recsepchar "ab"]
+string ""ab"" is too long. maximum size is 1 character.
+recsepchar "*" (hex 2a)
+[set recsepchar ab]
+string "ab" is too long. maximum size is 1 character.
+recsepchar "*" (hex 2a)
+[set recsepchar " "]
+recsepchar " " (hex 20)
+[set scan on]
+scan ON
+[set scan off]
+scan OFF
+[set securedcol]
+SP2-0265: securedcol must be set ON or OFF
+securedcol is OFF
+[set securedcol on]
+securedcol is ON UNAUTHORIZED ****************************** UNKNOWN ??????????????????????????????
+[set securedcol off]
+securedcol is OFF
+[set securedcol x]
+SP2-0265: securedcol must be set ON or OFF
+securedcol is OFF
+[set serveroutput]
+SP2-0265: serveroutput must be set ON or OFF
+serveroutput OFF
+[set serveroutput on]
+serveroutput ON SIZE UNLIMITED FORMAT WORD_WRAPPED
+[set serveroutput on size 5]
+SP2-0547: size option 5 out of range (2000 through 1000000)
+serveroutput ON SIZE UNLIMITED FORMAT WORD_WRAPPED
+[set serveroutput on size 2000]
+serveroutput ON SIZE 2000 FORMAT WORD_WRAPPED
+[set serveroutput on size 1000001]
+SP2-0547: size option 1000001 out of range (2000 through 1000000)
+serveroutput ON SIZE 2000 FORMAT WORD_WRAPPED
+[set serveroutput on size unlimited forma]
+serveroutput ON SIZE UNLIMITED FORMAT WRAPPED
+[set serveroutput on format wor]
+serveroutput ON SIZE UNLIMITED FORMAT WORD_WRAPPED
+[set serveroutput on for tru size 9999]
+serveroutput ON SIZE 9999 FORMAT TRUNCATED
+[set serveroutput on x]
+SP2-0158: unknown SET option "x"
+serveroutput ON SIZE 9999 FORMAT TRUNCATED
+[set serveroutput x]
+SP2-0265: serveroutput must be set ON or OFF
+serveroutput ON SIZE 9999 FORMAT TRUNCATED
+[set serveroutput off]
+serveroutput OFF
+[set serveroutput on size]
+Usage: SET SERVEROUTPUT { ON | OFF } [SIZE {n | UNL[IMITED]}]
+	     [ FOR[MAT] { WRA[PPED] | WOR[D_WRAPPED] | TRU[NCATED] } ]
+serveroutput OFF
+[set serveroutput on format x]
+Usage: SET SERVEROUTPUT { ON | OFF } [SIZE {n | UNL[IMITED]}]
+	     [ FOR[MAT] { WRA[PPED] | WOR[D_WRAPPED] | TRU[NCATED] } ]
+SP2-0158: unknown SET option "x"
+serveroutput OFF
+[set shiftinout vis]
+SP2-0666: WARNING: SHIFTINOUT only affects shift sensitive character sets
+shiftinout VISIBLE
+[set shiftinout inv]
+shiftinout INVISIBLE
+[set shiftinout x]
+SP2-0158: unknown SET shiftinout option "x"
+Usage: SET SHIFT[INOUT] {VIS[IBLE|INV[ISIBLE]}
+shiftinout INVISIBLE
+[set shiftinout]
+SP2-0281: shiftinout missing set option
+Usage: SET SHIFT[INOUT] {VIS[IBLE|INV[ISIBLE]}
+shiftinout INVISIBLE
+[set showmode on]
+new: showmode BOTH
+showmode BOTH
+[set showmode off]
+old: showmode BOTH
+showmode OFF
+[set showmode x]
+SP2-0158: unknown SET showmode option "x"
+showmode OFF
+[set showmode both]
+new: showmode BOTH
+showmode BOTH
+[set space 1]
+old: space 1
+new: space 1
+space 1
+[set space x]
+SP2-0268: space option not a valid number
+space 1
+[set space 11]
+SP2-0267: space option 11 out of range (0 through 10)
+space 1
+[set space 0]
+old: space 1
+new: space 0
+space 0
+[set sqlblanklines on]
+old: sqlblanklines OFF
+new: sqlblanklines ON
+sqlblanklines ON
+[set sqlblanklines off]
+old: sqlblanklines ON
+new: sqlblanklines OFF
+sqlblanklines OFF
+[set sqlcase]
+SP2-0281: sqlcase missing set option
+sqlcase MIXED
+[set sqlcase upper]
+old: sqlcase MIXED
+new: sqlcase UPPER
+sqlcase UPPER
+[set sqlcase lower]
+old: sqlcase UPPER
+new: sqlcase LOWER
+sqlcase LOWER
+[set sqlcase mixed]
+old: sqlcase LOWER
+new: sqlcase MIXED
+sqlcase MIXED
+[set sqlcase up]
+old: sqlcase MIXED
+new: sqlcase UPPER
+sqlcase UPPER
+[set sqlcase x]
+SP2-0158: unknown SET sqlcase option "x"
+sqlcase UPPER
+[set sqlcontinue]
+SP2-0311: string expected but not found
+sqlcontinue "> "
+[set sqlcontinue ">>"]
+old: sqlcontinue "> "
+new: sqlcontinue ">>"
+sqlcontinue ">>"
+[set sqlcontinue "> "]
+old: sqlcontinue ">>"
+new: sqlcontinue "> "
+sqlcontinue "> "
+[set sqlcontinue 'xxxxxxxxxxxxxxxxxxxxxxx]
+string beginning "'xxxxxxxxx..." is too long. maximum size is 20 characters.
+sqlcontinue "> "
+[set sqlnumber off]
+old: sqlnumber ON
+new: sqlnumber OFF
+sqlnumber OFF
+[set sqlnumber on]
+old: sqlnumber OFF
+new: sqlnumber ON
+sqlnumber ON
+[set sqlnumber x]
+SP2-0265: sqlnumber must be set ON or OFF
+sqlnumber ON
+[set sqlpluscompatibility]
+SP2-0311: string expected but not found
+sqlpluscompatibility 11.2.0
+[set sqlpluscompatibility 10.2]
+sqlpluscompatibility 10.2.0
+[set sqlpluscompatibility 10]
+Usage: SET SQLPLUSCOMPAT[IBILITY] version.release.[update]
+sqlpluscompatibility 10.2.0
+[set sqlpluscompatibility 7.3]
+SP2-0746: SQLPLUSCOMPATIBILITY option out of range (7.3.4 through 11.2.0)
+sqlpluscompatibility 10.2.0
+[set sqlpluscompatibility 12.1]
+SP2-0746: SQLPLUSCOMPATIBILITY option out of range (7.3.4 through 11.2.0)
+sqlpluscompatibility 10.2.0
+[set sqlpluscompatibility x]
+Usage: SET SQLPLUSCOMPAT[IBILITY] version.release.[update]
+sqlpluscompatibility 10.2.0
+[set sqlpluscompatibility 11.2.0]
+sqlpluscompatibility 11.2.0
+[set sqlprefix]
+SP2-0311: string expected but not found
+sqlprefix "#" (hex 23)
+[set sqlprefix !]
+old: sqlprefix "#" (hex 23)
+new: sqlprefix "!" (hex 21)
+sqlprefix "!" (hex 21)
+[set sqlprefix a]
+SP2-0272: sqlprefix character cannot be alphanumeric or whitespace
+sqlprefix "!" (hex 21)
+[set sqlprefix ab]
+string "ab" is too long. maximum size is 1 character.
+sqlprefix "!" (hex 21)
+[set sqlprefix #]
+old: sqlprefix "!" (hex 21)
+new: sqlprefix "#" (hex 23)
+sqlprefix "#" (hex 23)
+[set sqlprompt]
+SP2-0311: string expected but not found
+sqlprompt "SQL> "
+[set sqlprompt "SQL> "]
+old: sqlprompt "SQL> "
+new: sqlprompt "SQL> "
+sqlprompt "SQL> "
+[set sqlprompt a b]
+old: sqlprompt "SQL> "
+new: sqlprompt "a"
+SP2-0158: unknown SET option "b"
+sqlprompt "a"
+[set sqlprompt 'xxxxxxxxxxxxxxxxxxxxxxxxx]
+string beginning "'xxxxxxxxx..." is too long. maximum size is 50 characters.
+sqlprompt "a"
+[set sqlterminator]
+SP2-0311: string expected but not found
+sqlterminator ";" (hex 3b)
+[set sqlterminator on]
+old: sqlterminator ";" (hex 3b)
+new: sqlterminator ";" (hex 3b)
+sqlterminator ";" (hex 3b)
+[set sqlterminator off]
+old: sqlterminator ";" (hex 3b)
+new: sqlterminator OFF
+sqlterminator OFF
+[set sqlterminator !]
+old: sqlterminator OFF
+new: sqlterminator "!" (hex 21)
+sqlterminator "!" (hex 21)
+[set sqlterminator ab]
+string "ab" is too long. maximum size is 1 character.
+sqlterminator "!" (hex 21)
+[set sqlterminator a]
+SP2-0272: sqlterminator character cannot be alphanumeric or whitespace
+sqlterminator "!" (hex 21)
+[set sqlterminator ;]
+old: sqlterminator "!" (hex 21)
+new: sqlterminator ";" (hex 3b)
+sqlterminator ";" (hex 3b)
+[set suffix]
+SP2-0311: string expected but not found
+suffix "sql"
+[set suffix txt]
+old: suffix "sql"
+new: suffix "txt"
+suffix "txt"
+[set suffix "a b"]
+old: suffix "txt"
+new: suffix "a b"
+suffix "a b"
+[set suffix sql]
+old: suffix "a b"
+new: suffix "sql"
+suffix "sql"
+[set tab off]
+old: tab ON
+new: tab OFF
+tab OFF
+[set tab on]
+old: tab OFF
+new: tab ON
+tab ON
+[set termout off]
+old: termout ON
+new: termout OFF
+[set termout on]
+old: termout OFF
+new: termout ON
+[set termout x]
+SP2-0265: termout must be set ON or OFF
+[set time on]
+old: time OFF
+new: time ON
+time ON
+[set time off]
+old: time ON
+new: time OFF
+time OFF
+[set time x]
+SP2-0265: time must be set ON or OFF
+time OFF
+[set timing on]
+old: timing OFF
+new: timing ON
+timing ON
+[set timing off]
+old: timing ON
+new: timing OFF
+timing OFF
+[set timing x]
+SP2-0265: timing must be set ON or OFF
+timing OFF
+[set timing]
+SP2-0265: timing must be set ON or OFF
+timing OFF
+[set trimout off]
+old: trimout ON
+new: trimout OFF
+trimout OFF
+[set trimout on]
+old: trimout OFF
+new: trimout ON
+trimout ON
+[set trimspool on]
+old: trimspool OFF
+new: trimspool ON
+trimspool ON
+[set trimspool off]
+old: trimspool ON
+new: trimspool OFF
+trimspool OFF
+[set truncate on]
+[set underline]
+SP2-0311: string expected but not found
+underline "-" (hex 2d)
+[set underline =]
+old: underline "-" (hex 2d)
+new: underline "=" (hex 3d)
+underline "=" (hex 3d)
+[set underline on]
+old: underline "=" (hex 3d)
+new: underline "-" (hex 2d)
+underline "-" (hex 2d)
+[set underline off]
+old: underline "-" (hex 2d)
+new: underline OFF
+underline OFF
+[set underline ab]
+string "ab" is too long. maximum size is 1 character.
+underline OFF
+[set underline a]
+SP2-0272: underline character cannot be alphanumeric or whitespace
+underline OFF
+[set underline "-"]
+old: underline OFF
+new: underline "-" (hex 2d)
+underline "-" (hex 2d)
+[set underline -]
+string beginning "show under..." is too long. maximum size is 1 character.
+[set verify off]
+old: verify ON
+new: verify OFF
+verify OFF
+[set verify on]
+old: verify OFF
+new: verify ON
+verify ON
+[set verify x]
+SP2-0265: verify must be set ON or OFF
+verify ON
+[set wrap off]
+old: wrap : lines will be wrapped
+new: wrap : lines will be truncated
+wrap : lines will be truncated
+[set wrap on]
+old: wrap : lines will be truncated
+new: wrap : lines will be wrapped
+wrap : lines will be wrapped
+[set wrap x]
+SP2-0265: wrap must be set ON or OFF
+wrap : lines will be wrapped
+[set xmloptimizationcheck on]
+SP2-0640: Not connected
+SP2-0641: "SET XMLOPTIMIZATIONCHECK" requires connection to server
+xmloptimizationcheck OFF
+[set xmloptimizationcheck off]
+SP2-0640: Not connected
+SP2-0641: "SET XMLOPTIMIZATIONCHECK" requires connection to server
+xmloptimizationcheck OFF
+[set xquery]
+SP2-0281: xquery missing set option
+Usage: SET XQUERY {BASEURI text | CONTEXT text |
+ NODE {BYVALUE | BYREFERENCE | DEFAULT} |
+ ORDERING {UNORDERED | ORDERED | DEFAULT}}
+xquery BASEURI "" CONTEXT "" NODE DEFAULT ORDERING DEFAULT
+[set xquery baseuri "x"]
+xquery BASEURI "x" CONTEXT "" NODE DEFAULT ORDERING DEFAULT
+[set xquery baseuri]
+Usage: SET XQUERY {BASEURI text | CONTEXT text |
+ NODE {BYVALUE | BYREFERENCE | DEFAULT} |
+ ORDERING {UNORDERED | ORDERED | DEFAULT}}
+xquery BASEURI "" CONTEXT "" NODE DEFAULT ORDERING DEFAULT
+[set xquery context "a"]
+xquery BASEURI "" CONTEXT "a" NODE DEFAULT ORDERING DEFAULT
+[set xquery node byvalue]
+xquery BASEURI "" CONTEXT "a" NODE BYVALUE ORDERING DEFAULT
+[set xquery node x]
+Usage: SET XQUERY {BASEURI text | CONTEXT text |
+ NODE {BYVALUE | BYREFERENCE | DEFAULT} |
+ ORDERING {UNORDERED | ORDERED | DEFAULT}}
+xquery BASEURI "" CONTEXT "a" NODE BYVALUE ORDERING DEFAULT
+[set xquery ordering ordered]
+xquery BASEURI "" CONTEXT "a" NODE BYVALUE ORDERING ORDERED
+[set xquery ordering unordered]
+xquery BASEURI "" CONTEXT "a" NODE BYVALUE ORDERING UNORDERED
+[set xquery foo]
+SP2-0158: unknown SET option "foo"
+xquery BASEURI "" CONTEXT "a" NODE BYVALUE ORDERING UNORDERED
+[set xquery context ""]
+xquery BASEURI "" CONTEXT "" NODE BYVALUE ORDERING UNORDERED
+[set xquery baseuri ""]
+xquery BASEURI "" CONTEXT "" NODE BYVALUE ORDERING UNORDERED
+[set xquery node default]
+xquery BASEURI "" CONTEXT "" NODE DEFAULT ORDERING UNORDERED
+[set xquery ordering default]
+xquery BASEURI "" CONTEXT "" NODE DEFAULT ORDERING DEFAULT
+[set markup]
+SP2-0281: markup missing set option
+Usage: SET MARKUP HTML [ON|OFF] [HEAD text] [BODY text]
+ [TABLE text] [ENTMAP {ON|OFF}] [SPOOL {ON|OFF}] [PRE[FORMAT] {ON|OFF}]
+markup HTML OFF HEAD "<style type='text/css'> body {font:10pt Arial,Helvetica,sans-serif; color:black; background:White;} p {font:10pt Arial,Helvetica,sans-serif; color:black; background:White;} table,tr,td {font:10pt Arial,Helvetica,sans-serif; color:Black; background:#f7f7e7; padding:0px 0px 0px 0px; margin:0px 0px 0px 0px;} th {font:bold 10pt Arial,Helvetica,sans-serif; color:#336699; background:#cccc99; padding:0px 0px 0px 0px;} h1 {font:16pt Arial,Helvetica,Geneva,sans-serif; color:#336699; background-color:White; border-bottom:1px solid #cccc99; margin-top:0pt; margin-bottom:0pt; padding:0px 0px 0px 0px;-
+} h2 {font:bold 10pt Arial,Helvetica,Geneva,sans-serif; color:#336699; background-color:White; margin-top:4pt; margin-bottom:0pt;} a {font:9pt Arial,Helvetica,sans-serif; color:#663300; background:#ffffff; margin-top:0pt; margin-bottom:0pt; vertical-align:top;}</style><title>SQL*Plus Report</title>" BODY "" TABLE "border='1' width='90%' align='center' summary='Script output'" SPOOL OFF ENTMAP ON PREFORMAT OFF
+[set markup html on]
+markup HTML ON HEAD &quot;&lt;style type='text/css'&gt; body {font:10pt Arial,Helvetica,sans-serif; color:black; background:White;} p {font:10pt Arial,Helvetica,sans-serif; color:black; background:White;} table,tr,td {font:10pt Arial,Helvetica,sans-serif; color:Black; background:#f7f7e7; padding:0px 0px 0px 0px; margin:0px 0px 0px 0px;} th {font:bold 10pt Arial,Helvetica,sans-serif; color:#336699; background:#cccc99; padding:0px 0px 0px 0px;} h1 {font:16pt Arial,Helvetica,Geneva,sans-serif; color:#336699; background-color:White; border-bottom:1px solid #cccc99; margin-top:0pt; margin-bottom:0pt; padding:0px 0px 0px 0px;-
+} h2 {font:bold 10pt Arial,Helvetica,Geneva,sans-serif; color:#336699; background-color:White; margin-top:4pt; margin-bottom:0pt;} a {font:9pt Arial,Helvetica,sans-serif; color:#663300; background:#ffffff; margin-top:0pt; margin-bottom:0pt; vertical-align:top;}&lt;/style&gt;&lt;title&gt;SQL*Plus Report&lt;/title&gt;&quot; BODY &quot;&quot; TABLE &quot;border='1' width='90%' align='center' summary='Script output'&quot; SPOOL OFF ENTMAP ON PREFORMAT OFF
+<br>
+[set markup html off]
+<br>
+markup HTML OFF HEAD "<style type='text/css'> body {font:10pt Arial,Helvetica,sans-serif; color:black; background:White;} p {font:10pt Arial,Helvetica,sans-serif; color:black; background:White;} table,tr,td {font:10pt Arial,Helvetica,sans-serif; color:Black; background:#f7f7e7; padding:0px 0px 0px 0px; margin:0px 0px 0px 0px;} th {font:bold 10pt Arial,Helvetica,sans-serif; color:#336699; background:#cccc99; padding:0px 0px 0px 0px;} h1 {font:16pt Arial,Helvetica,Geneva,sans-serif; color:#336699; background-color:White; border-bottom:1px solid #cccc99; margin-top:0pt; margin-bottom:0pt; padding:0px 0px 0px 0px;-
+} h2 {font:bold 10pt Arial,Helvetica,Geneva,sans-serif; color:#336699; background-color:White; margin-top:4pt; margin-bottom:0pt;} a {font:9pt Arial,Helvetica,sans-serif; color:#663300; background:#ffffff; margin-top:0pt; margin-bottom:0pt; vertical-align:top;}</style><title>SQL*Plus Report</title>" BODY "" TABLE "border='1' width='90%' align='center' summary='Script output'" SPOOL OFF ENTMAP ON PREFORMAT OFF
+[set markup x]
+SP2-0158: unknown SET option "x"
+markup HTML OFF HEAD "<style type='text/css'> body {font:10pt Arial,Helvetica,sans-serif; color:black; background:White;} p {font:10pt Arial,Helvetica,sans-serif; color:black; background:White;} table,tr,td {font:10pt Arial,Helvetica,sans-serif; color:Black; background:#f7f7e7; padding:0px 0px 0px 0px; margin:0px 0px 0px 0px;} th {font:bold 10pt Arial,Helvetica,sans-serif; color:#336699; background:#cccc99; padding:0px 0px 0px 0px;} h1 {font:16pt Arial,Helvetica,Geneva,sans-serif; color:#336699; background-color:White; border-bottom:1px solid #cccc99; margin-top:0pt; margin-bottom:0pt; padding:0px 0px 0px 0px;-
+} h2 {font:bold 10pt Arial,Helvetica,Geneva,sans-serif; color:#336699; background-color:White; margin-top:4pt; margin-bottom:0pt;} a {font:9pt Arial,Helvetica,sans-serif; color:#663300; background:#ffffff; margin-top:0pt; margin-bottom:0pt; vertical-align:top;}</style><title>SQL*Plus Report</title>" BODY "" TABLE "border='1' width='90%' align='center' summary='Script output'" SPOOL OFF ENTMAP ON PREFORMAT OFF
+[set markup html]
+SP2-0281: html missing set option
+Usage: SET MARKUP HTML [ON|OFF] [HEAD text] [BODY text]
+ [TABLE text] [ENTMAP {ON|OFF}] [SPOOL {ON|OFF}] [PRE[FORMAT] {ON|OFF}]
+markup HTML OFF HEAD "<style type='text/css'> body {font:10pt Arial,Helvetica,sans-serif; color:black; background:White;} p {font:10pt Arial,Helvetica,sans-serif; color:black; background:White;} table,tr,td {font:10pt Arial,Helvetica,sans-serif; color:Black; background:#f7f7e7; padding:0px 0px 0px 0px; margin:0px 0px 0px 0px;} th {font:bold 10pt Arial,Helvetica,sans-serif; color:#336699; background:#cccc99; padding:0px 0px 0px 0px;} h1 {font:16pt Arial,Helvetica,Geneva,sans-serif; color:#336699; background-color:White; border-bottom:1px solid #cccc99; margin-top:0pt; margin-bottom:0pt; padding:0px 0px 0px 0px;-
+} h2 {font:bold 10pt Arial,Helvetica,Geneva,sans-serif; color:#336699; background-color:White; margin-top:4pt; margin-bottom:0pt;} a {font:9pt Arial,Helvetica,sans-serif; color:#663300; background:#ffffff; margin-top:0pt; margin-bottom:0pt; vertical-align:top;}</style><title>SQL*Plus Report</title>" BODY "" TABLE "border='1' width='90%' align='center' summary='Script output'" SPOOL OFF ENTMAP ON PREFORMAT OFF
+[set markup html off entmap off]
+markup HTML OFF HEAD "<style type='text/css'> body {font:10pt Arial,Helvetica,sans-serif; color:black; background:White;} p {font:10pt Arial,Helvetica,sans-serif; color:black; background:White;} table,tr,td {font:10pt Arial,Helvetica,sans-serif; color:Black; background:#f7f7e7; padding:0px 0px 0px 0px; margin:0px 0px 0px 0px;} th {font:bold 10pt Arial,Helvetica,sans-serif; color:#336699; background:#cccc99; padding:0px 0px 0px 0px;} h1 {font:16pt Arial,Helvetica,Geneva,sans-serif; color:#336699; background-color:White; border-bottom:1px solid #cccc99; margin-top:0pt; margin-bottom:0pt; padding:0px 0px 0px 0px;-
+} h2 {font:bold 10pt Arial,Helvetica,Geneva,sans-serif; color:#336699; background-color:White; margin-top:4pt; margin-bottom:0pt;} a {font:9pt Arial,Helvetica,sans-serif; color:#663300; background:#ffffff; margin-top:0pt; margin-bottom:0pt; vertical-align:top;}</style><title>SQL*Plus Report</title>" BODY "" TABLE "border='1' width='90%' align='center' summary='Script output'" SPOOL OFF ENTMAP OFF PREFORMAT OFF
+[set markup html on spool on]
+markup HTML ON HEAD "<style type='text/css'> body {font:10pt Arial,Helvetica,sans-serif; color:black; background:White;} p {font:10pt Arial,Helvetica,sans-serif; color:black; background:White;} table,tr,td {font:10pt Arial,Helvetica,sans-serif; color:Black; background:#f7f7e7; padding:0px 0px 0px 0px; margin:0px 0px 0px 0px;} th {font:bold 10pt Arial,Helvetica,sans-serif; color:#336699; background:#cccc99; padding:0px 0px 0px 0px;} h1 {font:16pt Arial,Helvetica,Geneva,sans-serif; color:#336699; background-color:White; border-bottom:1px solid #cccc99; margin-top:0pt; margin-bottom:0pt; padding:0px 0px 0px 0px;-
+} h2 {font:bold 10pt Arial,Helvetica,Geneva,sans-serif; color:#336699; background-color:White; margin-top:4pt; margin-bottom:0pt;} a {font:9pt Arial,Helvetica,sans-serif; color:#663300; background:#ffffff; margin-top:0pt; margin-bottom:0pt; vertical-align:top;}</style><title>SQL*Plus Report</title>" BODY "" TABLE "border='1' width='90%' align='center' summary='Script output'" SPOOL ON ENTMAP OFF PREFORMAT OFF
+<br>
+[set markup html off spool off]
+<br>
+markup HTML OFF HEAD "<style type='text/css'> body {font:10pt Arial,Helvetica,sans-serif; color:black; background:White;} p {font:10pt Arial,Helvetica,sans-serif; color:black; background:White;} table,tr,td {font:10pt Arial,Helvetica,sans-serif; color:Black; background:#f7f7e7; padding:0px 0px 0px 0px; margin:0px 0px 0px 0px;} th {font:bold 10pt Arial,Helvetica,sans-serif; color:#336699; background:#cccc99; padding:0px 0px 0px 0px;} h1 {font:16pt Arial,Helvetica,Geneva,sans-serif; color:#336699; background-color:White; border-bottom:1px solid #cccc99; margin-top:0pt; margin-bottom:0pt; padding:0px 0px 0px 0px;-
+} h2 {font:bold 10pt Arial,Helvetica,Geneva,sans-serif; color:#336699; background-color:White; margin-top:4pt; margin-bottom:0pt;} a {font:9pt Arial,Helvetica,sans-serif; color:#663300; background:#ffffff; margin-top:0pt; margin-bottom:0pt; vertical-align:top;}</style><title>SQL*Plus Report</title>" BODY "" TABLE "border='1' width='90%' align='center' summary='Script output'" SPOOL OFF ENTMAP OFF PREFORMAT OFF
+[set markup html head "a" body "b" table ]
+markup HTML OFF HEAD "a" BODY "b" TABLE "c" SPOOL OFF ENTMAP OFF PREFORMAT OFF
+[set markup html off pre on]
+markup HTML OFF HEAD "a" BODY "b" TABLE "c" SPOOL OFF ENTMAP OFF PREFORMAT ON
+[set markup html pre off entmap on]
+markup HTML OFF HEAD "a" BODY "b" TABLE "c" SPOOL OFF ENTMAP ON PREFORMAT OFF
+[set markup xml on]
+Usage: SET MARKUP HTML [ON|OFF] [HEAD text] [BODY text]
+ [TABLE text] [ENTMAP {ON|OFF}] [SPOOL {ON|OFF}] [PRE[FORMAT] {ON|OFF}]
+markup HTML OFF HEAD "a" BODY "b" TABLE "c" SPOOL OFF ENTMAP ON PREFORMAT OFF
+[set foo]
+SP2-0158: unknown SET option "foo"
+[set foo 1]
+SP2-0158: unknown SET option "foo"
+[set]
+SP2-0545: SET command requires an argument.
+[set repheader x]
+SP2-0158: unknown SET option "repheader"
+[set ttitle x]
+SP2-0158: unknown SET option "ttitle"
+[set release 1]
+SP2-0158: unknown SET option "release"
+release 0
+[set user x]
+SP2-0158: unknown SET option "user"
+USER is ""
+[set _prelim on]
+old: _prelim OFF
+new: _prelim ON
+_prelim ON
+[set _prelim off]
+old: _prelim ON
+new: _prelim OFF
+_prelim OFF
+[set xmlformat x]
+SP2-0265: xmlformat must be set ON or OFF
+SP2-0158: unknown SHOW option "xmlformat"
+multi
+old: linesize 80
+new: linesize 100
+old: pagesize 14
+new: pagesize 20
+SP2-0268: linesize option not a valid number
+linesize 100
+pagesize 20
+SP2-0268: pagesize option not a valid number
+old: linesize 100
+new: linesize 80

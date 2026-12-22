@@ -1,0 +1,81 @@
+Enter value for c: <br>
+a &lt; b column a &quot;q&quot;
+<br>
+DEFINE X	       = &quot;&lt;y&gt;&quot; (CHAR)
+<br>
+linesize 80
+<br>
+SP2-0268: linesize option not a valid number
+<br>
+SP2-0223: No lines in SQL buffer.
+<br>
+  1  select 1
+<br>
+  2* foo
+<br>
+
+<br>
+a&lt;b
+<br>
+linesize 80
+<br>
+SP2-0246: Illegal FORMAT string "A"
+SP2-0246: Illegal FORMAT string "99X"
+SP2-0246: Illegal FORMAT string "9.9.9"
+SP2-0158: unknown COLUMN option "bar"
+COLUMN	 a ON
+FORMAT	 a10
+PRINT 
+SP2-0311: string expected but not found
+COLUMN	 a ON
+FORMAT	 a10
+JUSTIFY right PRINT 
+COLUMN	 a ON
+NEW_VALUE x
+COLUMN	 a ON
+NEW_VALUE x
+COLUMN	 a ON
+HEADING  'it's'
+NEW_VALUE x
+COLUMN	 a ON
+HEADING  'x"y'
+NEW_VALUE x
+break on a nodup
+	  on a skip 3 nodup
+
+break on report page  nodup
+
+break on a nodup
+	  on row page  nodup
+
+break on a page  dup
+
+SP2-0158: unknown CLEAR option "x"
+SP2-0158: unknown CLEAR option "foo"
+COMPUTE sum LABEL 'sum' OF a ON label
+COMPUTE sum LABEL 'sum' OF a ON x
+COMPUTE sum LABEL 'a b' OF a ON b
+COMPUTE sum LABEL 'sum' OF a ON label
+COMPUTE sum LABEL 'sum' OF a ON x
+COMPUTE sum LABEL 'sum' OF a ON b
+COMPUTE sum LABEL 'sum' OF a ON label
+COMPUTE sum LABEL 'sum' OF a ON x
+COMPUTE sum LABEL 'sum' OF A ON B
+COMPUTE sum LABEL 'sum' OF a ON label
+COMPUTE sum LABEL 'sum' OF a ON x
+COMPUTE sum LABEL 'sum' OF A ON B
+COMPUTE sum LABEL 'sum' OF a,c ON b,d
+COMPUTE sum LABEL 'sum' OF a ON label
+COMPUTE sum LABEL 'sum' OF a ON x
+COMPUTE sum LABEL 'sum' OF A ON B
+COMPUTE sum LABEL 'sum' OF a,c ON b,d
+COMPUTE minimum LABEL 'minimum' maximum LABEL 'maximum' std LABEL 'std' OF Q R ON S T
+SP2-0158: unknown COMPUTE option "a"
+SP2-0158: unknown COMPUTE option "su"
+btitle ON and is the following 21 characters:
+center 'x'  right 'y'
+ttitle ON and is the following 7 characters:
+'a' foo
+ttitle ON and is the following 10 characters:
+center <y>
+repfooter ON page and is NULL

@@ -1,0 +1,41 @@
+sharp
+a  b  c
+SP2-0640: Not connected
+SP2-0640: Not connected
+SP2-0640: Not connected
+SP2-0640: Not connected
+SP2-0640: Not connected
+SP2-0640: Not connected
+SP2-0640: Not connected
+SP2-0640: Not connected
+SP2-0640: Not connected
+SP2-0640: Not connected
+SP2-0640: Not connected
+  1  declare
+  2   x number;
+  3  begin
+  4   null;
+  5* end;
+SP2-0640: Not connected
+SP2-0640: Not connected
+SP2-0640: Not connected
+SP2-0640: Not connected
+  1  create or replace trigger foo
+  2* x;
+  1  create or replace and compile java source named x as
+  2* foo;
+  1* create type foo as object (a number);
+SP2-0640: Not connected
+SP2-0042: unknown command "from dual" - rest of line ignored.
+  1  select 1 from dual; -- foo
+  2* select 1 from dual /
+SP2-0640: Not connected
+SP2-0734: unknown command beginning "b' from du..." - rest of line ignored.
+  1  select 'a
+  2*
+SP2-0640: Not connected
+SP2-0042: unknown command "*/" - rest of line ignored.
+SP2-0640: Not connected
+  1  select 1 from dual /* a
+  2*
+  1* update x set

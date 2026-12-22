@@ -1,0 +1,408 @@
+[set appinfo]
+SP2-0311: string expected but not found
+Usage: SET APPI[NFO] { ON | OFF | text }
+appinfo is OFF and set to "SQL*Plus"
+[set appinfo on]
+Error accessing package DBMS_APPLICATION_INFO
+You may need to install the Oracle Procedural option
+SET APPINFO requires Oracle Server Release 7.2 or later
+appinfo is ON and set to "SQL*Plus"
+[set appinfo off]
+appinfo is OFF and set to "SQL*Plus"
+[set appinfo text]
+appinfo is OFF and set to "text"
+[set appinfo "two words"]
+appinfo is OFF and set to "two words"
+[set appinfo x y]
+SP2-0158: unknown SET option "y"
+appinfo is OFF and set to "x"
+[set arraysize]
+SP2-0267: arraysize option 0 out of range (1 through 5000)
+arraysize 15
+[set arraysize 0]
+SP2-0267: arraysize option 0 out of range (1 through 5000)
+arraysize 15
+[set arraysize 5001]
+SP2-0267: arraysize option 5001 out of range (1 through 5000)
+arraysize 15
+[set arraysize x]
+SP2-0268: arraysize option not a valid number
+arraysize 15
+[set arraysize 20]
+arraysize 20
+[set arraysize -1]
+SP2-0267: arraysize option -1 out of range (1 through 5000)
+arraysize 20
+[set arraysize 5000]
+arraysize 5000
+[set autocommit]
+SP2-0281: autocommit missing set option
+Usage: SET AUTO[COMMIT] { OFF | ON | IMM[EDIATE] | n }
+autocommit OFF
+[set autocommit on]
+autocommit IMMEDIATE
+[set autocommit off]
+autocommit OFF
+[set autocommit imm]
+autocommit IMMEDIATE
+[set autocommit 5]
+AUTOCOMMIT ON for every 5 DML statements
+[set autocommit x]
+SP2-0158: unknown SET autocommit option "x"
+Usage: SET AUTO[COMMIT] { OFF | ON | IMM[EDIATE] | n }
+AUTOCOMMIT ON for every 5 DML statements
+[set autocommit 0]
+autocommit OFF
+[set autocommit -1]
+SP2-0267: autocommit option -1 out of range (0 through 2000000000)
+autocommit OFF
+[set autocommit 2000000001]
+SP2-0267: autocommit option 2000000001 out of range (0 through 2000000000)
+autocommit OFF
+[set autoprint]
+SP2-0265: autoprint must be set ON or OFF
+autoprint OFF
+[set autoprint on]
+autoprint ON
+[set autoprint off]
+autoprint OFF
+[set autoprint x]
+SP2-0265: autoprint must be set ON or OFF
+autoprint OFF
+[set autorecovery on]
+autorecovery ON
+[set autorecovery x]
+SP2-0265: autorecovery must be set ON or OFF
+autorecovery ON
+[set autotrace]
+Usage: SET AUTOT[RACE] {OFF | ON | TRACE[ONLY]} [EXP[LAIN]] [STAT[ISTICS]]
+autotrace OFF
+[set autotrace on]
+autotrace ON EXPLAIN STATISTICS
+[set autotrace off]
+autotrace OFF
+[set autotrace trace]
+autotrace TRACEONLY EXPLAIN STATISTICS
+[set autotrace traceonly exp]
+autotrace TRACEONLY EXPLAIN
+[set autotrace on stat]
+autotrace ON STATISTICS
+[set autotrace x]
+Usage: SET AUTOT[RACE] {OFF | ON | TRACE[ONLY]} [EXP[LAIN]] [STAT[ISTICS]]
+autotrace ON STATISTICS
+[set autotrace trace exp stat]
+autotrace TRACEONLY EXPLAIN STATISTICS
+[set autotrace on foo]
+SP2-0158: unknown SET option "foo"
+autotrace ON EXPLAIN STATISTICS
+[set blockterminator]
+SP2-0311: string expected but not found
+blockterminator "." (hex 2e)
+[set blockterminator on]
+blockterminator "." (hex 2e)
+[set blockterminator off]
+blockterminator OFF
+[set blockterminator !]
+blockterminator "!" (hex 21)
+[set blockterminator ab]
+string "ab" is too long. maximum size is 1 character.
+blockterminator "!" (hex 21)
+[set blockterminator a]
+SP2-0272: blockterminator character cannot be alphanumeric or whitespace
+blockterminator "!" (hex 21)
+[set blockterminator "x"]
+SP2-0272: blockterminator character cannot be alphanumeric or whitespace
+blockterminator "!" (hex 21)
+[set buffer]
+SP2-0311: string expected but not found
+buffer SQL
+[set buffer foo]
+buffer FOO
+[set buffer sql]
+buffer SQL
+[set cmdsep]
+SP2-0311: string expected but not found
+cmdsep OFF
+[set cmdsep on]
+cmdsep ";" (hex 3b)
+[set cmdsep off]
+cmdsep OFF
+[set cmdsep !]
+cmdsep "!" (hex 21)
+[set cmdsep a]
+SP2-0272: cmdsep character cannot be alphanumeric or whitespace
+cmdsep "!" (hex 21)
+[set colsep]
+Usage: SET COLSEP { " " | text}
+colsep " "
+[set colsep "|"]
+colsep "|"
+[set colsep abc]
+colsep "abc"
+[set colsep ' ']
+colsep " "
+[set colsep off]
+colsep "off"
+[set colsep 'x'y]
+SP2-0158: unknown SET option "y"
+colsep "x"
+[set compatibility]
+SP2-0281: compatibility missing set option
+compatibility version NATIVE
+[set compatibility v7]
+compatibility version 7
+[set compatibility v8]
+compatibility version 8
+[set compatibility native]
+compatibility version NATIVE
+[set compatibility x]
+SP2-0158: unknown SET compatibility option "x"
+compatibility version NATIVE
+[set concat]
+SP2-0311: string expected but not found
+concat "." (hex 2e)
+[set concat on]
+concat "." (hex 2e)
+[set concat off]
+concat OFF
+[set concat
+SP2-0042: unknown command "]" - rest of line ignored.
+SP2-0311: string expected but not found
+concat OFF
+[set concat x]
+SP2-0272: concat character cannot be alphanumeric or whitespace
+concat OFF
+[set concat ab]
+string "ab" is too long. maximum size is 1 character.
+concat OFF
+[set concat .]
+concat "." (hex 2e)
+[set copycommit]
+copycommit 0
+[set copycommit 5]
+copycommit 5
+[set copycommit x]
+SP2-0268: copycommit option not a valid number
+copycommit 5
+[set copycommit 5001]
+SP2-0267: copycommit option 5001 out of range (0 through 5000)
+copycommit 5
+[set copytypecheck off]
+COPYTYPECHECK is OFF
+[set copytypecheck on]
+COPYTYPECHECK is ON
+[set copytypecheck x]
+SP2-0265: copytypecheck must be set ON or OFF
+COPYTYPECHECK is ON
+[set define]
+SP2-0311: string expected but not found
+define "&" (hex 26)
+[set define -on-]
+define "&" (hex 26)
+[set define -off-]
+define OFF
+[set define -
+SP2-0042: unknown command "-]" - rest of line ignored.
+SP2-0311: string expected but not found
+define OFF
+[set define -x-]
+SP2-0272: define character cannot be alphanumeric or whitespace
+define OFF
+[set define -##-]
+string "##" is too long. maximum size is 1 character.
+define OFF
+[set define -&-]
+define "&" (hex 26)
+[set describe]
+SP2-0281: describe missing set option
+Usage: SET DESCRIBE [DEPTH {1|n|ALL}] [LINENUM {ON|OFF}] [INDENT {ON|OFF}]
+describe DEPTH 1 LINENUM OFF INDENT ON
+[set describe depth 2]
+describe DEPTH 2 LINENUM OFF INDENT ON
+[set describe depth all]
+describe DEPTH 50 LINENUM OFF INDENT ON
+[set describe depth 51]
+SP2-0547: depth option 51 out of range (1 through 50)
+describe DEPTH 50 LINENUM OFF INDENT ON
+[set describe depth 0]
+SP2-0547: depth option 0 out of range (1 through 50)
+describe DEPTH 50 LINENUM OFF INDENT ON
+[set describe linenum on]
+describe DEPTH 50 LINENUM ON INDENT ON
+[set describe indent off linenum off]
+describe DEPTH 50 LINENUM OFF INDENT OFF
+[set describe depth 1 indent on]
+describe DEPTH 1 LINENUM OFF INDENT ON
+[set describe x]
+Usage: SET DESCRIBE [DEPTH {1|n|ALL}] [LINENUM {ON|OFF}] [INDENT {ON|OFF}]
+describe DEPTH 1 LINENUM OFF INDENT ON
+[set document on]
+document ON
+[set document off]
+document OFF
+[set echo on]
+echo OFF
+[set echo off]
+echo OFF
+[set echo x]
+SP2-0265: echo must be set ON or OFF
+echo OFF
+[set echo]
+SP2-0265: echo must be set ON or OFF
+echo OFF
+[set editfile]
+Usage: SET EDITF[ILE] filename[.ext]
+editfile "afiedt.buf"
+[set editfile foo]
+editfile "foo"
+[set editfile foo.txt]
+editfile "foo.txt"
+[set editfile "a b"]
+editfile "a b"
+[set embedded on]
+embedded ON
+[set embedded off]
+embedded OFF
+[set embedded x]
+SP2-0265: embedded must be set ON or OFF
+embedded OFF
+[set errorlogging]
+SP2-0265: errorlogging must be set ON or OFF
+errorlogging is OFF
+[set errorlogging on]
+SP2-0640: Not connected
+errorlogging is OFF
+[set errorlogging off]
+SP2-0640: Not connected
+errorlogging is OFF
+[set errorlogging x]
+SP2-0265: errorlogging must be set ON or OFF
+errorlogging is OFF
+[set errorlogging on foo]
+SP2-0640: Not connected
+errorlogging is OFF
+[set errorlogging on table]
+SP2-0640: Not connected
+errorlogging is OFF
+[set errorlogging on identifier]
+SP2-0640: Not connected
+errorlogging is OFF
+[set errorlogging on identifier a]
+SP2-0640: Not connected
+errorlogging is OFF
+[set errorlogging off x]
+SP2-0640: Not connected
+errorlogging is OFF
+[set escape on]
+escape "\" (hex 5c)
+[set escape ]
+SP2-0311: string expected but not found
+escape "\" (hex 5c)
+[set escape off]
+escape OFF
+[set escape
+SP2-0042: unknown command "]" - rest of line ignored.
+SP2-0311: string expected but not found
+escape OFF
+[set escape x]
+SP2-0272: escape character cannot be alphanumeric or whitespace
+escape OFF
+[set escape ab]
+string "ab" is too long. maximum size is 1 character.
+escape OFF
+[set escchar]
+SP2-0311: string expected but not found
+escchar OFF
+[set escchar on]
+SP2-0306: Invalid option.
+Usage: SET ESCCHAR [OFF|@|?|%]
+escchar OFF
+[set escchar @]
+escchar "@" (hex 40)
+[set escchar ?]
+escchar "?" (hex 3f)
+[set escchar $]
+SP2-0306: Invalid option.
+Usage: SET ESCCHAR [OFF|@|?|%]
+escchar "?" (hex 3f)
+[set escchar x]
+SP2-0306: Invalid option.
+Usage: SET ESCCHAR [OFF|@|?|%]
+escchar "?" (hex 3f)
+[set escchar off]
+escchar OFF
+[set exitcommit on]
+exitcommit ON
+[set exitcommit off]
+exitcommit OFF
+[set exitcommit x]
+SP2-0265: exitcommit must be set ON or OFF
+exitcommit OFF
+[set feedback]
+feedback OFF
+[set feedback on]
+FEEDBACK ON for 1 or more rows
+[set feedback off]
+feedback OFF
+[set feedback 1]
+FEEDBACK ON for 1 or more rows
+[set feedback 0]
+feedback OFF
+[set feedback x]
+SP2-0268: feedback option not a valid number
+feedback OFF
+[set feedback -1]
+SP2-0267: feedback option -1 out of range (0 through 50000)
+feedback OFF
+[set feedback 50001]
+SP2-0267: feedback option 50001 out of range (0 through 50000)
+feedback OFF
+[set feedback 50000]
+FEEDBACK ON for 50000 or more rows
+[set feedback 6]
+FEEDBACK ON for 6 or more rows
+[set flagger]
+Usage: SET FLAGGER { OFF | ENTRY | INTERMEDIATE | FULL }
+flagger OFF
+[set flagger off]
+flagger OFF
+[set flagger entry]
+flagger ENTRY
+[set flagger int]
+Usage: SET FLAGGER { OFF | ENTRY | INTERMEDIATE | FULL }
+flagger ENTRY
+[set flagger full]
+flagger FULL
+[set flagger x]
+Usage: SET FLAGGER { OFF | ENTRY | INTERMEDIATE | FULL }
+flagger FULL
+[set flush off]
+flush OFF
+[set flush on]
+flush ON
+[set heading off]
+heading OFF
+[set heading on]
+heading ON
+[set heading x]
+SP2-0265: heading must be set ON or OFF
+heading ON
+[set headsep]
+SP2-0311: string expected but not found
+headsep "|" (hex 7c)
+[set headsep
+SP2-0042: unknown command "]" - rest of line ignored.
+SP2-0311: string expected but not found
+headsep "|" (hex 7c)
+[set headsep on]
+headsep "|" (hex 7c)
+[set headsep off]
+headsep OFF
+[set headsep x]
+SP2-0272: headsep character cannot be alphanumeric or whitespace
+headsep OFF
+[set headsep ab]
+string "ab" is too long. maximum size is 1 character.
+headsep OFF
+[set headsep |]
+headsep "|" (hex 7c)

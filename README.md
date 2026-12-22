@@ -30,6 +30,9 @@ cargo run --example queries
 
 `connect` `sql` `queries` `plsql` `lobs` `objects` `transactions` `queues` `direct_load` `pool` `notifications` `encryption` `failover` `describe` `session` `json` `soda` `newer_servers` `admin`
 
+`sqlplus` is a complete program: SQL\*Plus, with the commands, settings, prompts, messages and report layout of release 11.2. It takes the
+same command line (`cargo run --example sqlplus -- scott/tiger@//localhost:1521/XEPDB1`).
+
 `admin stop` shuts the database down. The others are harmless, but some need extra rights (queues, types, `ALTER SYSTEM`, the role `SODA_APP`).
 
 ## Tests

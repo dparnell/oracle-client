@@ -1,0 +1,36 @@
+  1  begin
+  2  -- ----
+  3  null; --
+  4* end;
+  1* select 1 - from dual
+  1* select 1  from dual
+x
+a- b
+a  prompt z
+SP2-0640: Not connected
+SP2-0640: Not connected
+SP2-0640: Not connected
+  1  begin
+  2  null
+  3* !
+  1  select 1
+  2* !
+after
+  1* foo
+  1  x
+  2* y
+  2* y
+  1* y
+  1  create type body x as
+  2* y;
+SP2-0640: Not connected
+SP2-0640: Not connected
+SP2-0640: Not connected
+  1  create java class using bfile (x, 'y');
+  2  create or replace noneditionable procedure x as
+  3* a;
+  1  <<lab>>
+  2  begin
+  3  x;
+  4* end;
+done

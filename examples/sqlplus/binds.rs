@@ -1,0 +1,275 @@
+//! Bind variables: `VARIABLE` and `PRINT`.
+use crate::app::SqlPlus;
+use crate::lexer::Words;
+use crate::message::{sp2, Failure, Outcome};
+use oraclient::statement::Named;
+use oraclient::{Bind, Dir, Executed, SqlType, Value};
+
+/// Unit of a declared length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unit {
+    Default,
+    Characters,
+}
+
+/// Type as it was declared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Declared {
+    name: &'static str,
+    /// Length of character types, if one was given.
+    length: Option<(u32, Unit)>,
+}
+
+impl std::fmt::Display for Declared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name)?;
+        match self.length {
+            Some((n, Unit::Default)) => write!(f, "({n})"),
+            Some((n, Unit::Characters)) => write!(f, "({n} CHAR)"),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The types with their longest lengths.
+const TYPES: &[(&str, SqlType, Option<u32>)] = &[
+    ("NUMBER", SqlType::Number, None),
+    ("CHAR", SqlType::Char, Some(2000)),
+    ("VARCHAR2", SqlType::Varchar, Some(4000)),
+    ("NCHAR", SqlType::NChar, Some(2000)),
+    ("NVARCHAR2", SqlType::NVarchar, Some(4000)),
+    ("CLOB", SqlType::Clob, None),
+    ("NCLOB", SqlType::NClob, None),
+    ("BLOB", SqlType::Blob, None),
+    ("BFILE", SqlType::Bfile, None),
+    ("REFCURSOR", SqlType::Cursor, None),
+    ("BINARY_FLOAT", SqlType::BinaryFloat, None),
+    ("BINARY_DOUBLE", SqlType::BinaryDouble, None),
+];
+
+const USAGE: &str = "Usage: VAR[IABLE] [ <variable> [ NUMBER | CHAR | CHAR (n [CHAR|BYTE]) |\n                    VARCHAR2 (n [CHAR|BYTE]) | NCHAR | NCHAR (n) |\n                    NVARCHAR2 (n) | CLOB | NCLOB | BLOB | BFILE\n                    REFCURSOR | BINARY_FLOAT | BINARY_DOUBLE ] ]";
+
+struct Variable {
+    name: String,
+    declared: Declared,
+    ty: SqlType,
+    value: Value,
+}
+
+impl Variable {
+    fn show(&self) -> String {
+        format!("variable   {}\ndatatype   {}", self.name, self.declared)
+    }
+
+    /// Room for the values that PL/SQL may assign, in bytes.
+    fn size(&self) -> Option<u32> {
+        const BYTES_PER_CHARACTER: u32 = 4;
+        let (n, _) = self.declared.length.unwrap_or((1, Unit::Default));
+        matches!(self.ty, SqlType::Char | SqlType::Varchar | SqlType::NChar | SqlType::NVarchar)
+            .then_some(n * BYTES_PER_CHARACTER)
+    }
+}
+
+#[derive(Default)]
+pub struct Binds(Vec<Variable>);
+
+impl Binds {
+    fn find(&self, name: &str) -> Option<&Variable> {
+        self.0.iter().find(|v| v.name.eq_ignore_ascii_case(name.trim_matches('"')))
+    }
+
+    pub fn as_number(&self, name: &str) -> Option<i64> {
+        self.find(name).and_then(|v| v.value.get().ok())
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        self.0.iter().map(|v| v.name.clone()).collect()
+    }
+
+    /// The variables a statement refers to. Those from position `out_from` on only receive values.
+    pub fn parameters(&self, names: &[String], assigns: bool, out_from: Option<usize>) -> Outcome<Named> {
+        let mut parameters: Vec<(String, Bind)> = Vec::new();
+        for (i, name) in names.iter().enumerate() {
+            if parameters.iter().any(|(n, _)| n == name) {
+                continue;
+            }
+            let v = self.find(name).ok_or_else(|| sp2!(552, "Bind variable \"{name}\" not declared."))?;
+            let direction = match out_from {
+                Some(first) if i >= first => Dir::Out,
+                _ if assigns && v.ty == SqlType::Cursor => Dir::Out,
+                _ if assigns => Dir::InOut,
+                _ => Dir::In,
+            };
+            let value = if direction == Dir::Out { Value::Null } else { v.value.clone() };
+            let bind = Bind::typed(value, v.ty.clone()).with_dir(direction);
+            parameters.push((
+                name.clone(),
+                match v.size() {
+                    Some(n) if direction != Dir::In => bind.with_size(n),
+                    _ => bind,
+                },
+            ));
+        }
+        Ok(Named(parameters))
+    }
+
+    /// Takes over the values that a statement returned.
+    pub fn assign(&mut self, names: &[String], executed: &Executed) {
+        for name in names {
+            if let (Ok(value), Some(v)) =
+                (executed.out::<Value>(name.as_str()), self.0.iter_mut().find(|v| v.name.eq_ignore_ascii_case(name)))
+            {
+                v.value = match value {
+                    Value::Array(mut items) => items.pop().unwrap_or_default(),
+                    value => value,
+                };
+            }
+        }
+    }
+}
+
+/// Reads `(n [CHAR | BYTE])`.
+fn length(text: &str) -> Option<(u32, Unit)> {
+    let inner = text.trim().strip_prefix('(')?.strip_suffix(')')?;
+    let mut words = inner.split_whitespace();
+    let n = words.next()?.parse().ok().filter(|n| *n > 0)?;
+    let unit = match words.next().map(str::to_ascii_lowercase).as_deref() {
+        None | Some("byte") => Unit::Default,
+        Some("char") => Unit::Characters,
+        _ => return None,
+    };
+    words.next().is_none().then_some((n, unit))
+}
+
+impl SqlPlus {
+    /// `VARIABLE [name [type]]`
+    pub fn variable(&mut self, args: &str) -> Outcome {
+        let mut words = Words::new(args);
+        let Some(name) = words.next()?.map(|w| w.text) else {
+            if self.binds.0.is_empty() {
+                return Err(sp2!(568, "No bind variables declared.").into());
+            }
+            let all: Vec<String> = self.binds.0.iter().map(Variable::show).collect();
+            self.out.message(&all.join("\n\n"));
+            return Ok(());
+        };
+        let ty = words.rest().trim();
+        if ty.is_empty() {
+            let v = self.binds.find(&name).ok_or_else(|| sp2!(552, "Bind variable \"{name}\" not declared."))?;
+            self.out.message(&v.show());
+            return Ok(());
+        }
+        if !name.starts_with(char::is_alphabetic) || !name.chars().all(crate::substitution::is_name_character) {
+            return Err(sp2!(553, "Illegal variable name \"{name}\".").into());
+        }
+        let usage = || Failure::Usage(USAGE.into());
+        let end = ty.find(|c: char| c == '(' || c.is_whitespace()).unwrap_or(ty.len());
+        let (word, rest) = ty.split_at(end);
+        let word = if word.eq_ignore_ascii_case("varchar") { "VARCHAR2" } else { word };
+        let (type_name, sql_type, longest) = TYPES.iter().find(|(n, ..)| n.eq_ignore_ascii_case(word)).ok_or_else(usage)?;
+        let length = match (rest.trim().is_empty(), longest) {
+            (true, _) => None,
+            (false, None) => return Err(usage()),
+            (false, Some(longest)) => {
+                let given = length(rest).ok_or_else(usage)?;
+                if given.0 > *longest {
+                    return Err(sp2!(676, "Bind variable length cannot exceed {longest}").into());
+                }
+                Some(given)
+            }
+        };
+        self.binds.0.retain(|v| !v.name.eq_ignore_ascii_case(&name));
+        self.binds.0.push(Variable {
+            name,
+            declared: Declared { name: type_name, length },
+            ty: sql_type.clone(),
+            value: Value::Null,
+        });
+        Ok(())
+    }
+
+    /// `PRINT [name ...]`
+    pub fn print(&mut self, args: &str) -> Outcome {
+        self.connected("PRINT")?;
+        let names: Vec<String> = args
+            .split([' ', '\t', ','])
+            .map(|n| n.trim_start_matches(':'))
+            .filter(|n| !n.is_empty())
+            .map(str::to_string)
+            .collect();
+        let names = if names.is_empty() { self.binds.names() } else { names };
+        if names.is_empty() {
+            return Err(sp2!(568, "No bind variables declared.").into());
+        }
+        for name in names {
+            if let Err(f) = self.print_variable(&name) {
+                self.report(f);
+            }
+        }
+        Ok(())
+    }
+
+    fn print_variable(&mut self, name: &str) -> Outcome {
+        let v = self.binds.find(name).ok_or_else(|| sp2!(552, "Bind variable \"{name}\" not declared."))?;
+        if let Value::Cursor(cursor) = &v.value {
+            let rows = cursor.rows();
+            // A cursor can be read once.
+            if let Some(v) = self.binds.0.iter_mut().find(|v| v.name.eq_ignore_ascii_case(name)) {
+                v.value = Value::Null;
+            }
+            let count = self.show_rows(rows, false)?;
+            self.row_count(count);
+            return Ok(());
+        }
+        if v.ty == SqlType::Cursor {
+            return Err(sp2!(625, "Error printing variable \"{name}\"").into());
+        }
+        let sql = format!("SELECT :{} {} FROM DUAL", v.name, v.name);
+        let parameters = self.binds.parameters(&[v.name.to_uppercase()], false, None)?;
+        let rows = self.connected("PRINT")?.connection.query(&sql, &parameters)?;
+        self.show_rows(rows, false)?;
+        self.out.message("");
+        Ok(())
+    }
+
+    /// `SET AUTOPRINT`: prints the variables a block referred to.
+    pub fn auto_print(&mut self, names: &[String]) -> Outcome {
+        for name in names {
+            self.print_variable(name)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn declarations() {
+        let mut app = SqlPlus::for_tests();
+        for (args, shown) in [
+            ("a number", "NUMBER"),
+            ("b VARCHAR2 ( 10 )", "VARCHAR2(10)"),
+            ("c char", "CHAR"),
+            ("d varchar2(5 char)", "VARCHAR2(5 CHAR)"),
+            ("e char(3 byte)", "CHAR(3)"),
+        ] {
+            app.variable(args).unwrap();
+            assert_eq!(app.binds.0.last().unwrap().declared.to_string(), shown);
+        }
+        for wrong in ["a date", "a varchar2(0)", "a varchar2(4001)", "a number(3)", "1a number", "zz"] {
+            assert!(app.variable(wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn parameters_are_looked_up_without_case() {
+        let mut app = SqlPlus::for_tests();
+        app.variable("abc number").unwrap();
+        let named = app.binds.parameters(&["ABC".into(), "ABC".into()], true, None).unwrap();
+        assert_eq!(named.0.len(), 1);
+        assert_eq!(named.0[0].1.dir, Dir::InOut);
+        assert!(app.binds.parameters(&["X".into()], true, None).is_err());
+    }
+}
