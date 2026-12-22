@@ -20,7 +20,9 @@ impl SqlPlus {
              6,'big integer','unknown') TYPE,{value} VALUE_COL_PLUS_SHOW_PARAM FROM V$PARAMETER \
              WHERE UPPER(NAME) LIKE UPPER(:NMBIND_SHOW_OBJ) ORDER BY NAME_COL_PLUS_SHOW_PARAM,ROWNUM"
         );
-        self.show_query(&sql, &(pattern(name),))?;
+        if self.show_query(&sql, &(pattern(name),))? == 0 {
+            self.out.message("");
+        }
         Ok(())
     }
 
@@ -38,14 +40,13 @@ impl SqlPlus {
             "SELECT ORIGINAL_NAME ORIGNAME_PLUS_SHOW_RECYC,OBJECT_NAME OBJECTNAME_PLUS_SHOW_RECYC,TYPE OBJTYPE_PLUS_SHOW_RECYC,\
              DROPTIME DROPTIME_PLUS_SHOW_RECYC FROM USER_RECYCLEBIN WHERE CAN_UNDROP='YES'";
         self.connected("SHOW RECYCLEBIN")?;
-        let count = match name {
+        match name {
             Some(n) => {
-                self.show_query(&format!("{SQL} AND ORIGINAL_NAME = UPPER(:NMBIND_SHOW_OBJ) ORDER BY ORIGINAL_NAME"), &(n,))?
+                self.show_query(&format!("{SQL} AND ORIGINAL_NAME = UPPER(:NMBIND_SHOW_OBJ) ORDER BY ORIGINAL_NAME"), &(n,))?;
             }
-            None => self.show_query(&format!("{SQL} ORDER BY ORIGINAL_NAME"), &())?,
-        };
-        if count == 0 {
-            return Err(sp2!(564, "Object \"\" is INVALID, it may not be described.").into());
+            None => {
+                self.show_query(&format!("{SQL} ORDER BY ORIGINAL_NAME"), &())?;
+            }
         }
         Ok(())
     }

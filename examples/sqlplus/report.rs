@@ -3,7 +3,7 @@ use crate::app::SqlPlus;
 use crate::breaks::{computed_text, Accumulator, Break, BreakOn, Compute, Function};
 use crate::columns::{ColumnSpec, Justify, Wrap};
 use crate::format::{format_number, Format};
-use crate::message::{sp2, Outcome};
+use crate::message::Outcome;
 use crate::output::escape_html;
 use crate::settings::{RecordSeparator, Settings};
 use crate::titles::{TitleValue, TitleValues};
@@ -17,9 +17,16 @@ pub struct Page {
     pub number: u32,
     /// Lines that still fit.
     left: i64,
+    /// The next line belongs on a new page although more would fit.
+    ended: bool,
 }
 
 impl Page {
+    /// Counts lines that were printed after a report.
+    pub fn count(&mut self, lines: i64) {
+        self.left -= lines;
+    }
+
     /// The current line, for `SHOW LNO` and `SQL.LNO`.
     pub fn line_number(&self, s: &Settings) -> i64 {
         i64::from(s.page_size) - self.left
@@ -32,6 +39,8 @@ pub struct Layout {
     column: Column,
     heading: Vec<String>,
     width: usize,
+    /// Numbers without a model get at most this many characters.
+    number_width: usize,
     /// Numbers are aligned to the right.
     numeric: bool,
     /// Model for numbers.
@@ -81,8 +90,10 @@ impl Layout {
         let (width, model) = match (default_width(c, s, date_width), format) {
             (Some(_), Some(Format::Text(n))) => (n, None),
             (Some(n), _) => (n, None),
+            // Texts are no format for numbers.
+            (None, Some(Format::Text(n))) => (10, Some(Format::Text(n))),
             (None, format) => {
-                let model = format.filter(|f| !matches!(f, Format::Text(_))).or_else(|| Format::parse(&s.number_format));
+                let model = format.or_else(|| Format::parse(&s.number_format));
                 let least = model.as_ref().map_or(s.number_width as usize, Format::width);
                 (heading.iter().map(|h| h.chars().count()).fold(least, usize::max), model)
             }
@@ -91,6 +102,7 @@ impl Layout {
             column: c.clone(),
             heading,
             width: width.min(line),
+            number_width: s.number_width as usize,
             numeric,
             model,
             wrap: spec.and_then(|c| c.wrap).unwrap_or(if s.wrap { Wrap::Character } else { Wrap::Truncate }),
@@ -156,13 +168,20 @@ fn attribute_heading(app: &SqlPlus, c: &Column) -> String {
         .as_ref()
         .filter(|_| !c.type_name.is_empty() && c.type_name != XML)
         .and_then(|s| s.connection.object_type(&format!("{}.{}", c.type_schema, c.type_name)).ok());
-    match ty.as_deref().map(|t| &t.kind) {
-        Some(TypeKind::Object(attributes)) => {
-            let names: Vec<&str> = attributes.iter().map(|a| a.name.as_str()).collect();
-            format!("{}({})", c.name, names.join(", "))
-        }
-        _ => c.name.clone(),
-    }
+    ty.map_or_else(|| c.name.clone(), |ty| with_attributes(&c.name, &ty.kind))
+}
+
+/// `NAME(ATTRIBUTE, ...)`, for nested objects too.
+fn with_attributes(name: &str, kind: &TypeKind) -> String {
+    let TypeKind::Object(attributes) = kind else { return name.to_string() };
+    let parts: Vec<String> = attributes
+        .iter()
+        .map(|a| match &a.ty {
+            SqlType::Object(ty) if ty.name != XML => with_attributes(&a.name, &ty.kind),
+            _ => a.name.clone(),
+        })
+        .collect();
+    format!("{name}({})", parts.join(", "))
 }
 
 /// Cuts a text into pieces of a width. Its own line breaks are kept.
@@ -230,11 +249,16 @@ pub struct Report {
 impl Report {
     pub fn new(app: &mut SqlPlus, columns: &[Column], hidden: bool) -> Report {
         let date_width = app.date_width();
-        let layouts: Vec<Layout> = columns.iter().map(|c| Layout::new(app, c, date_width)).collect();
-        let (lines, dropped) = arrange(&layouts, &app.settings);
-        if let Some(i) = dropped {
-            app.out.message(&format!("{}\n", sp2!(0, "truncating (as requested) before column {}", layouts[i].column.name)));
-        }
+        let mut layouts: Vec<Layout> = columns.iter().map(|c| Layout::new(app, c, date_width)).collect();
+        let lines = if app.settings.wrap {
+            arrange(&layouts, &app.settings)
+        } else {
+            let (lines, messages) = truncate(&mut layouts, &app.settings);
+            for message in messages {
+                app.out.message(&format!("{message}\n"));
+            }
+            lines
+        };
         if !app.settings.embedded || app.page.number == 0 {
             app.page = Page::default();
         }
@@ -344,7 +368,7 @@ impl Report {
             self.computed_lines(app, i)?;
             let (page, skip) = (self.groups[i].spec.page, self.groups[i].spec.skip);
             if page && !last {
-                self.start_new_page_later(app);
+                app.page.ended = true;
             } else if !page {
                 for _ in 0..skip {
                     if app.settings.page_size > 0 && app.page.left <= self.reserved(app) {
@@ -368,10 +392,13 @@ impl Report {
         let computes: Vec<(Compute, usize, Accumulator)> =
             g.computes.iter_mut().map(|(c, i, values)| (c.clone(), *i, std::mem::take(values))).collect();
         let computed = |i: usize| computes.iter().any(|(_, c, _)| *c == i);
-        // On a report or a row the label goes to the first column, unless something is computed there.
-        let first = self.lines.first().and_then(|l| l.first()).copied();
-        let label_column = g.column.or(first).filter(|&i| !computed(i));
+        // On a report or a row the label goes to the first column. A result in the same place replaces it.
         let own_column = g.column;
+        let first = self.lines.first().and_then(|l| l.first()).copied();
+        let label_column = own_column.or(first);
+        // The rule also shows the columns of the inner breaks, up to one that has computations itself.
+        let inner = self.groups[group + 1..].iter().take_while(|g| g.computes.is_empty());
+        let broken: Vec<usize> = own_column.into_iter().chain(inner.filter_map(|g| g.column)).collect();
         let html = app.out.is_html() && !app.settings.markup.preformat;
         if !html {
             let rule: Vec<Vec<String>> = self
@@ -381,7 +408,7 @@ impl Report {
                 .map(|(i, l)| {
                     let c = if computed(i) {
                         "-"
-                    } else if own_column == Some(i) {
+                    } else if broken.contains(&i) {
                         "*"
                     } else {
                         " "
@@ -400,21 +427,27 @@ impl Report {
         functions.dedup();
         for function in functions {
             let mut cells: Vec<Vec<String>> = self.layouts.iter().map(|l| vec![" ".repeat(l.width)]).collect();
-            for (c, column, values) in &computes {
-                let Some((.., label)) = c.functions.iter().find(|f| f.0 == function) else { continue };
-                if let Some(i) = label_column {
-                    let width = self.layouts[i].width;
-                    cells[i] = vec![format!("{:<width$}", label.chars().take(width).collect::<String>())];
-                }
-                let layout = &self.layouts[*column];
+            let selected: Vec<_> = computes
+                .iter()
+                .filter_map(|(c, column, values)| {
+                    let (.., label) = c.functions.iter().find(|f| f.0 == function)?;
+                    Some((label, *column, values))
+                })
+                .collect();
+            if let (Some(i), Some((label, ..))) = (label_column, selected.last()) {
+                let width = self.layouts[i].width;
+                cells[i] = vec![format!("{:<width$}", label.chars().take(width).collect::<String>())];
+            }
+            for (_, column, values) in selected {
+                let layout = &self.layouts[column];
                 if let Some(value) = values.result(function) {
                     let is_number = matches!(value, Value::Number(_) | Value::Float(_) | Value::Double(_));
                     let text = match (&value, &layout.model) {
                         (Value::Number(n), Some(Format::Number(model))) => format_number(n, model),
-                        _ if is_number => format!("{:>1$}", computed_text(&value, layout.width), layout.width),
-                        _ => self::text(app, &value, *column, layout)?,
+                        _ if is_number => format!("{:>1$}", computed_text(&value, layout.number_width), layout.width),
+                        _ => self::text(app, &value, column, layout)?,
                     };
-                    cells[*column] = vec![layout.align(&text)];
+                    cells[column] = vec![layout.align(&text)];
                 }
             }
             if html {
@@ -441,13 +474,9 @@ impl Report {
         }
     }
 
-    fn start_new_page_later(&mut self, app: &mut SqlPlus) {
-        app.page.left = self.reserved(app);
-    }
-
     /// Starts a page if nothing more fits.
     fn ensure_page(&mut self, app: &mut SqlPlus) -> Outcome {
-        if app.settings.page_size > 0 && app.page.left <= self.reserved(app) {
+        if app.settings.page_size > 0 && (app.page.ended || app.page.left <= self.reserved(app)) {
             self.start_page(app)?;
         }
         Ok(())
@@ -481,6 +510,7 @@ impl Report {
         app.pause_page()?;
         app.page.number += 1;
         app.page.left = i64::from(app.settings.page_size);
+        app.page.ended = false;
         self.show_all = true;
         let html = app.out.is_html() && !app.settings.markup.preformat;
         match app.settings.new_page {
@@ -516,6 +546,8 @@ impl Report {
         if app.settings.heading {
             self.headings(app);
         }
+        // Even a page that is too small for its titles and headings has one more line.
+        app.page.left = app.page.left.max(self.reserved(app) + 1);
         Ok(())
     }
 
@@ -623,17 +655,14 @@ impl Report {
     }
 }
 
-/// Distributes the columns over output lines. Without wrapping, the first column that does not fit is returned.
-fn arrange(layouts: &[Layout], s: &Settings) -> (Vec<Vec<usize>>, Option<usize>) {
+/// Distributes the columns over output lines.
+fn arrange(layouts: &[Layout], s: &Settings) -> Vec<Vec<usize>> {
     let gap = s.column_separator.chars().count();
     let mut lines: Vec<Vec<usize>> = Vec::new();
     let mut used = 0;
     let mut new_line = true;
     for (i, layout) in layouts.iter().enumerate().filter(|(_, l)| l.print) {
         let fits = used + gap + layout.width <= s.line_size as usize;
-        if !new_line && !layout.starts_line && !fits && !s.wrap {
-            return (lines, Some(i));
-        }
         if new_line || layout.starts_line || !fits {
             lines.push(Vec::new());
             used = 0;
@@ -644,7 +673,44 @@ fn arrange(layouts: &[Layout], s: &Settings) -> (Vec<Vec<usize>>, Option<usize>)
         used += layout.width;
         new_line = layout.ends_line;
     }
-    (lines, None)
+    lines
+}
+
+/// Like [`arrange`] for `SET WRAP OFF`: what does not fit is left out, and texts get the rest of the line.
+fn truncate(layouts: &mut [Layout], s: &Settings) -> (Vec<Vec<usize>>, Vec<String>) {
+    let gap = s.column_separator.chars().count();
+    let line_size = s.line_size as usize;
+    let mut lines: Vec<Vec<usize>> = vec![Vec::new()];
+    let mut messages = Vec::new();
+    let mut used = 0;
+    for (i, layout) in layouts.iter_mut().enumerate().filter(|(_, l)| l.print) {
+        let start = if used == 0 { 0 } else { used + gap };
+        if start >= line_size {
+            messages.push("rows will be truncated".to_string());
+            continue;
+        }
+        let start = if layout.starts_line && used > 0 {
+            lines.push(Vec::new());
+            0
+        } else {
+            start
+        };
+        if start + layout.width > line_size {
+            if layout.numeric {
+                messages.push(format!("truncating (as requested) before column {}", layout.column.name));
+                continue;
+            }
+            layout.width = line_size - start;
+        }
+        lines.last_mut().expect("there is always a line").push(i);
+        used = start + layout.width;
+        if layout.ends_line {
+            lines.push(Vec::new());
+            used = 0;
+        }
+    }
+    lines.retain(|l| !l.is_empty());
+    (lines, messages)
 }
 
 /// The breaks that concern the query, with the computations on them.
@@ -686,12 +752,13 @@ fn text(app: &mut SqlPlus, value: &Value, position: usize, layout: &Layout) -> O
             Ok(format!("CURSOR STATEMENT : {number}"))
         }
         (Value::Number(n), Some(Format::Number(model))) => Ok(app.localize(format_number(n, model))),
+        (Value::Number(_) | Value::Float(_) | Value::Double(_), Some(Format::Text(_))) => Ok("#".repeat(layout.width)),
         (Value::Number(n), Some(Format::Date)) => Ok(julian_date(n)),
         (Value::Float(_) | Value::Double(_), Some(Format::Number(model))) => {
             let n = Number::from_f64(value.get::<f64>()?)?;
             Ok(app.localize(format_number(&n, model)))
         }
-        _ => app.value_text(value, &layout.column, layout.width),
+        _ => app.value_text(value, &layout.column, layout.number_width),
     }
 }
 

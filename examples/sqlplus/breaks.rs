@@ -153,6 +153,10 @@ impl Accumulator {
             return;
         }
         self.count += 1;
+        // Dates have no minimum or maximum here, only numbers and texts.
+        if matches!(value, Value::Timestamp(_)) {
+            return;
+        }
         let number = match value {
             Value::Number(n) => Some(n.clone()),
             Value::Float(f) => Number::from_f64(f64::from(*f)).ok(),

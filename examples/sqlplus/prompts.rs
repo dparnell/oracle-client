@@ -201,9 +201,8 @@ impl SqlPlus {
         if lines.is_empty() {
             return Err(sp2!(172, "No HELP matching this topic was found.").into());
         }
-        self.out.message("");
         for line in lines {
-            self.out.message(line.unwrap_or_default().trim_end());
+            self.out.message_with_blanks(line.unwrap_or_default().trim_end());
         }
         self.out.message("");
         Ok(())

@@ -154,6 +154,8 @@ impl SqlPlus {
                     }
                 }
                 Ok(None) => break,
+                // Without a row the statement as a whole has failed.
+                Err(error) if report.rows() == 0 => return Err(error.into()),
                 Err(error) => {
                     // The rows that came before the error stay.
                     report.finish(self)?;
@@ -237,7 +239,11 @@ impl SqlPlus {
             }
             let lines: Vec<Option<String>> = got.out_all("LINES")?;
             for line in lines.into_iter().take(count as usize) {
-                self.text_lines(&line.unwrap_or_default(), wrap);
+                let line = line.unwrap_or_default();
+                // Words are all that counts here, so an empty line has nothing to show.
+                if output.format != OutputFormat::WordWrapped || !line.trim().is_empty() {
+                    self.text_lines(&line, wrap);
+                }
             }
             if count < i64::from(LINES) {
                 return Ok(());
@@ -267,6 +273,6 @@ impl SqlPlus {
         let line = sql.split('\n').nth(number).unwrap_or_default();
         // EXECUTE's block ends with a line break, which shows.
         let gap = if sql.ends_with('\n') { "\n" } else { "" };
-        self.out.message(&format!("{line}\n{gap}{}*\nERROR at line {}:\n{text}\n\n", " ".repeat(column), number + 1));
+        self.out.message_with_blanks(&format!("{line}\n{gap}{}*\nERROR at line {}:\n{text}\n\n", " ".repeat(column), number + 1));
     }
 }

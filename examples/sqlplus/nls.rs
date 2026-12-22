@@ -4,7 +4,7 @@ use crate::columns::Wrap;
 use crate::format::{format_number, general_float, general_number, Format};
 use crate::message::Outcome;
 use crate::report::{wrap_characters, wrap_words};
-use oraclient::{Column, Connection, IntervalDS, Object, SqlType, Timestamp, TypeKind, Value};
+use oraclient::{Column, Connection, IntervalDS, Object, SqlType, Timestamp, TypeKind, Value, Zone};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone)]
@@ -32,17 +32,17 @@ impl Nls {
     }
 
     pub fn date_text(&self, t: &Timestamp) -> String {
-        self.time_text(t, &SqlType::Date)
+        self.time_text(t, &SqlType::Date, 0)
     }
 
-    /// A date or time in the format for its type.
-    fn time_text(&self, t: &Timestamp, ty: &SqlType) -> String {
+    /// A date or time in the format for its type, with `scale` digits of a second.
+    fn time_text(&self, t: &Timestamp, ty: &SqlType, scale: usize) -> String {
         let format = match ty {
             SqlType::TimestampTz => self.get("NLS_TIMESTAMP_TZ_FORMAT", "DD-MON-RR HH.MI.SSXFF AM TZR"),
             SqlType::Timestamp | SqlType::TimestampLtz => self.get("NLS_TIMESTAMP_FORMAT", "DD-MON-RR HH.MI.SSXFF AM"),
             _ => self.date_format(),
         };
-        t.to_text(format).unwrap_or_else(|_| t.to_string())
+        t.to_text(&complete_format(format, scale)).unwrap_or_else(|_| t.to_string())
     }
 
     /// The decimal character and the group separator.
@@ -50,6 +50,34 @@ impl Nls {
         let mut c = self.get("NLS_NUMERIC_CHARACTERS", ".,").chars();
         (c.next().unwrap_or('.'), c.next().unwrap_or(','))
     }
+}
+
+/// Replaces what depends on the column or only the server knows: `FF` gets its number of digits, `TZR` becomes the offset.
+fn complete_format(format: &str, scale: usize) -> String {
+    let upper = format.to_ascii_uppercase();
+    let mut out = String::new();
+    let mut quoted = false;
+    let mut i = 0;
+    while let Some(c) = format[i..].chars().next() {
+        quoted ^= c == '"';
+        if !quoted && upper[i..].starts_with("FF") {
+            let explicit = upper[i + 2..].starts_with(|c: char| c.is_ascii_digit());
+            match (explicit, scale) {
+                (true, _) => out.push_str("FF"),
+                // Without digits there is no decimal character either.
+                (false, 0) => out.truncate(out.trim_end_matches(['X', 'x', '.']).len()),
+                (false, n) => out.push_str(&format!("FF{n}")),
+            }
+            i += 2;
+        } else if !quoted && upper[i..].starts_with("TZR") {
+            out.push_str("TZH:TZM");
+            i += 3;
+        } else {
+            out.push(c);
+            i += c.len_utf8();
+        }
+    }
+    out
 }
 
 /// `+DD HH:MI:SS.FF` with as many digits as the column has.
@@ -105,7 +133,12 @@ impl SqlPlus {
             Value::Float(f) => self.localize(general_float(f64::from(*f), true, width)),
             Value::Double(f) => self.localize(general_float(*f, false, width)),
             Value::Timestamp(t) => match &self.session {
-                Some(s) => s.nls.time_text(t, &c.ty),
+                // Only the server knows the names of time zones and their offsets.
+                Some(s) if matches!(t.zone, Zone::Region(_)) => {
+                    let row = s.connection.query_row("select to_char(:1) from dual", &(*t,))?;
+                    row.map(|r| r.get(0)).transpose()?.unwrap_or_default()
+                }
+                Some(s) => s.nls.time_text(t, &c.ty, usize::try_from(c.scale).map_or(6, |n| n.min(9))),
                 None => t.to_string(),
             },
             Value::IntervalYM(i) => i.to_string(),
@@ -116,8 +149,8 @@ impl SqlPlus {
                 let (directory, file) = lob.file_name()?;
                 format!("bfilename('{directory}', '{file}')")
             }
-            Value::Lob(lob) if lob.is_text() => lob.read_text(offset, long)?,
-            Value::Lob(lob) => hex(&lob.read(offset, long)?),
+            Value::Lob(lob) if lob.is_text() => lob.read_text(offset.saturating_sub(1), long)?,
+            Value::Lob(lob) => hex(&lob.read(offset.saturating_sub(1), long)?),
             Value::Object(o) => self.object_text(o, c)?,
             Value::Array(items) => {
                 let items: Outcome<Vec<String>> = items.iter().map(|v| self.element_text(v, c, None)).collect();
@@ -160,7 +193,7 @@ impl SqlPlus {
         Ok(match (v, format) {
             (Value::Null, _) => "NULL".into(),
             (Value::Object(o), _) => self.object_text(o, c)?,
-            (Value::Number(n), Some(Format::Number(model))) => self.localize(format_number(n, &model)),
+            (Value::Number(n), Some(Format::Number(model))) => self.localize(format_number(n, &model)).trim_start().to_string(),
             (Value::Number(_) | Value::Float(_) | Value::Double(_), _) => {
                 let width = self.settings.number_width as usize;
                 self.value_text(v, c, width)?

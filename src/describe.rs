@@ -20,7 +20,16 @@ pub enum Detail {
     /// Stand-alone or packaged subprogram.
     Subprogram(Subprogram),
     Package(Vec<Subprogram>),
-    Type { attributes: Vec<ColumnInfo>, collection: Option<String>, methods: Vec<Subprogram> },
+    Type {
+        attributes: Vec<ColumnInfo>,
+        /// `TABLE OF NUMBER(5,1)` or `VARYING ARRAY(3) OF VARCHAR2(7)`
+        collection: Option<String>,
+        methods: Vec<Method>,
+        /// Owner and name of the type that this one extends.
+        supertype: Option<(String, String)>,
+        is_final: bool,
+        instantiable: bool,
+    },
     Sequence { min: String, max: String, increment: String, cache: i64, cycle: bool, order: bool },
     /// Target of a synonym that could not be followed further.
     Synonym { owner: String, name: String, link: Option<String> },
@@ -31,9 +40,12 @@ pub enum Detail {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ColumnInfo {
     pub name: String,
+    /// For references `REF` and the name of the object type.
     pub data_type: String,
     pub type_owner: Option<String>,
     pub length: i64,
+    /// `length` is a number of characters, not bytes.
+    pub char_semantics: bool,
     pub precision: Option<i64>,
     pub scale: Option<i64>,
     pub nullable: bool,
@@ -48,10 +60,36 @@ pub struct Subprogram {
     pub arguments: Vec<Argument>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MethodKind {
+    Constructor,
+    Static,
+    Member,
+    Map,
+    Order,
+}
+
+/// A method of an object type.
 #[derive(Debug, Clone, PartialEq)]
+pub struct Method {
+    pub kind: MethodKind,
+    pub is_final: bool,
+    pub instantiable: bool,
+    /// Without the argument `SELF`. The dictionary does not tell which arguments have a default.
+    pub subprogram: Subprogram,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Argument {
     pub name: String,
+    /// The name of a named type, otherwise the same as `base_type`.
     pub data_type: String,
+    /// Kind of type as the dictionary has it, such as `NUMBER`, `OBJECT` or `PL/SQL RECORD`.
+    pub base_type: String,
+    /// Only known where the declaration limits it, as with `%TYPE`.
+    pub length: Option<i64>,
+    pub precision: Option<i64>,
+    pub scale: Option<i64>,
     /// `IN`, `OUT` or `IN/OUT`.
     pub mode: String,
     /// Always false before 11.1, which does not tell.
@@ -158,7 +196,7 @@ impl Connection {
 
     fn columns(&self, owner: &str, table: &str) -> Result<Vec<ColumnInfo>> {
         self.query(
-            "select column_name, data_type, data_type_owner, decode(char_used, 'C', char_length, data_length), data_precision, data_scale, nullable \
+            "select column_name, decode(data_type_mod, 'REF', 'REF ') || data_type, data_type_owner, decode(char_used, 'C', char_length, data_length), data_precision, data_scale, nullable, char_used \
              from all_tab_columns where owner = :1 and table_name = :2 order by column_id",
             &(owner, table),
         )?
@@ -169,7 +207,7 @@ impl Connection {
     fn describe_type(&self, owner: &str, name: &str) -> Result<Detail> {
         let attributes = self
             .query(
-                "select attr_name, attr_type_name, attr_type_owner, nvl(length, 0), precision, scale, 'Y' from all_type_attrs \
+                "select attr_name, decode(attr_type_mod, 'REF', 'REF ') || attr_type_name, attr_type_owner, nvl(length, 0), precision, scale, 'Y', null from all_type_attrs \
                  where owner = :1 and type_name = :2 order by attr_no",
                 &(owner, name),
             )?
@@ -177,20 +215,86 @@ impl Connection {
             .collect::<Result<_>>()?;
         let collection = match self.query_row(
             "select coll_type || nvl2(upper_bound, '(' || upper_bound || ')', '') || ' OF ' || nvl2(elem_type_owner, elem_type_owner || '.', '') || elem_type_name \
+             || case when elem_type_owner is not null then null when length > 0 then '(' || length || ')' \
+             when elem_type_name = 'NUMBER' and precision > 0 then '(' || precision || nullif(',' || scale, ',0') || ')' end \
              from all_coll_types where owner = :1 and type_name = :2",
             &(owner, name),
         )? {
             Some(r) => Some(r.get(0)?),
             None => None,
         };
-        let methods = self
-            .query("select method_name, to_char(method_no) from all_type_methods where owner = :1 and type_name = :2 order by method_no", &(owner, name))?
-            .map(|r| {
-                let r = r?;
-                Ok(Subprogram { name: r.get(0)?, overload: r.get(1)?, arguments: vec![] })
-            })
-            .collect::<Result<_>>()?;
-        Ok(Detail::Type { attributes, collection, methods })
+        let properties = self.query_row(
+            "select supertype_owner, supertype_name, final, instantiable from all_types where owner = :1 and type_name = :2",
+            &(owner, name),
+        )?;
+        let (mut supertype, mut is_final, mut instantiable) = (None, true, true);
+        if let Some(r) = properties {
+            supertype = r.get::<Option<String>>(0)?.zip(r.get(1)?);
+            is_final = r.get::<Option<String>>(2)?.as_deref() != Some("NO");
+            instantiable = r.get::<Option<String>>(3)?.as_deref() != Some("NO");
+        }
+        Ok(Detail::Type { attributes, collection, methods: self.methods(owner, name)?, supertype, is_final, instantiable })
+    }
+
+    /// The methods of an object type. Of overridden ones only the last.
+    fn methods(&self, owner: &str, name: &str) -> Result<Vec<Method>> {
+        let mut methods: Vec<Method> = vec![];
+        let mut inherited = vec![];
+        let rows = self.query(
+            "select method_name, to_char(method_no), method_type, final, instantiable, overriding, inherited \
+             from all_type_methods where owner = :1 and type_name = :2 order by method_no",
+            &(owner, name),
+        )?;
+        for r in rows {
+            let r = r?;
+            let yes = |i: usize| r.get::<Option<String>>(i).map(|t| t.as_deref() == Some("YES"));
+            let method_name: String = r.get(0)?;
+            let kind = match r.get::<String>(2)?.as_str() {
+                "MAP" => MethodKind::Map,
+                "ORDER" => MethodKind::Order,
+                _ if method_name == name => MethodKind::Constructor,
+                // Those with an argument SELF turn into members below.
+                _ => MethodKind::Static,
+            };
+            if yes(5)? {
+                if let Some(i) = methods.iter().zip(&inherited).position(|(m, i): (&Method, &bool)| *i && m.subprogram.name == method_name) {
+                    methods.remove(i);
+                    inherited.remove(i);
+                }
+            }
+            inherited.push(yes(6)?);
+            let subprogram = Subprogram { name: method_name, overload: r.get(1)?, arguments: vec![] };
+            methods.push(Method { kind, is_final: yes(3)?, instantiable: yes(4)?, subprogram });
+        }
+        if methods.is_empty() {
+            return Ok(methods);
+        }
+        let results = self.query(
+            "select to_char(method_no), result_type_name from all_method_results where owner = :1 and type_name = :2",
+            &(owner, name),
+        )?;
+        let arguments = self.query(
+            "select to_char(method_no), param_type_name, param_name, param_mode from all_method_params \
+             where owner = :1 and type_name = :2 order by method_no, param_no",
+            &(owner, name),
+        )?;
+        for (r, is_result) in results.map(|r| (r, true)).chain(arguments.map(|r| (r, false))) {
+            let r = r?;
+            let number: Option<String> = r.get(0)?;
+            let Some(m) = methods.iter_mut().find(|m| m.subprogram.overload == number) else { continue };
+            let data_type: String = r.get(1)?;
+            let mut a = Argument { base_type: data_type.clone(), data_type, mode: "OUT".into(), ..Argument::default() };
+            if !is_result {
+                a.name = r.get(2)?;
+                a.mode = r.get::<String>(3)?.replace(' ', "/");
+            }
+            if a.name != "SELF" {
+                m.subprogram.arguments.push(a);
+            } else if m.kind == MethodKind::Static {
+                m.kind = MethodKind::Member;
+            }
+        }
+        Ok(methods)
     }
 
     fn subprograms(&self, owner: &str, package: Option<&str>, name: Option<&str>) -> Result<Vec<Subprogram>> {
@@ -199,7 +303,8 @@ impl Connection {
         let defaulted = if self.protocol_version() < 5 { "null" } else { "defaulted" };
         let rows = self.query(
             &format!(
-                "select object_name, overload, argument_name, nvl(type_name, data_type), in_out, {defaulted} from all_arguments \
+                "select object_name, overload, argument_name, nvl(type_name, data_type), in_out, {defaulted}, \
+                 data_type, data_length, data_precision, data_scale from all_arguments \
                  where owner = :o and nvl(package_name, ' ') = nvl(:p, ' ') and object_name = nvl(:n, object_name) and data_level = 0 \
                  order by object_name, to_number(overload), position"
             ),
@@ -212,9 +317,34 @@ impl Connection {
                 out.push(Subprogram { name, overload, arguments: vec![] });
             }
             if let Some(data_type) = r.get::<Option<String>>(3)? {
-                let a = Argument { name: r.get::<Option<String>>(2)?.unwrap_or_default(), data_type, mode: r.get(4)?, has_default: r.get::<Option<String>>(5)?.as_deref() == Some("Y") };
+                let a = Argument {
+                    name: r.get::<Option<String>>(2)?.unwrap_or_default(),
+                    data_type,
+                    base_type: r.get(6)?,
+                    length: r.get(7)?,
+                    precision: r.get(8)?,
+                    scale: r.get(9)?,
+                    mode: r.get(4)?,
+                    has_default: r.get::<Option<String>>(5)?.as_deref() == Some("Y"),
+                };
                 out.last_mut().expect("pushed above").arguments.push(a);
             }
+        }
+        // Since 18c, ALL_ARGUMENTS leaves out subprograms without arguments.
+        if let (Some(package), true) = (package, self.server_version()[0] >= 18) {
+            let rows = self.query(
+                "select procedure_name, overload from all_procedures where owner = :1 and object_name = :2 \
+                 and procedure_name = nvl(:3, procedure_name)",
+                &(owner, package, name),
+            )?;
+            for r in rows {
+                let r = r?;
+                let (name, overload): (String, Option<String>) = (r.get(0)?, r.get(1)?);
+                if !out.iter().any(|s| s.name == name && s.overload == overload) {
+                    out.push(Subprogram { name, overload, arguments: vec![] });
+                }
+            }
+            out.sort_by_key(|s| (s.name.clone(), s.overload.as_ref().and_then(|o| o.parse::<u32>().ok())));
         }
         Ok(out)
     }
@@ -229,6 +359,7 @@ fn column(r: &Row) -> Result<ColumnInfo> {
         precision: r.get(4)?,
         scale: r.get(5)?,
         nullable: r.get::<String>(6)? == "Y",
+        char_semantics: r.get::<Option<String>>(7)?.as_deref() == Some("C"),
     })
 }
 

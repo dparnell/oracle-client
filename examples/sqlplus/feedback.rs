@@ -151,6 +151,7 @@ impl SqlPlus {
         if self.settings.feedback == 0 {
             return;
         }
+        self.page.count(if rows > 0 && rows < u64::from(self.settings.feedback) { 1 } else { 3 });
         if rows == 0 {
             self.out.message("\nno rows selected\n");
         } else if rows < u64::from(self.settings.feedback) {
@@ -213,9 +214,11 @@ impl SqlPlus {
         let (owner, name) = full_name.split_once('.').map_or((None, full_name), |(o, n)| (Some(o), n));
         let fold = |n: &str| if n.starts_with('"') { n.trim_matches('"').to_string() } else { n.to_uppercase() };
         let name_test = if kind.starts_with("JAVA") { "DBMS_JAVA.SHORTNAME(:1)" } else { ":1" };
+        let modern = self.session.as_ref().is_some_and(|s| s.connection.server_version()[0] >= 10);
+        let order = if modern { "ORDER BY LINE, POSITION, ATTRIBUTE, MESSAGE_NUMBER" } else { "ORDER BY LINE, POSITION" };
         let sql = format!(
             "SELECT TO_CHAR(LINE)||'/'||TO_CHAR(POSITION) \"LINE/COL\", TEXT \"ERROR\" FROM ALL_ERRORS A WHERE A.NAME = {name_test} AND A.TYPE = '{kind}' \
-             AND A.OWNER = NVL(:2, SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')) ORDER BY LINE, POSITION, ATTRIBUTE, SEQUENCE"
+             AND A.OWNER = NVL(:2, SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')) {order}"
         );
         let owner = owner.map(fold);
         let parameters = (fold(name), owner);
@@ -224,7 +227,7 @@ impl SqlPlus {
             self.out.message("No errors.");
             return Ok(());
         }
-        self.out.message(&format!("Errors for {kind} {full_name}:\n"));
+        self.out.message(&format!("Errors for {kind} {}:", full_name.to_uppercase()));
         self.show_rows(connection.query(&sql, &parameters)?, false)?;
         Ok(())
     }

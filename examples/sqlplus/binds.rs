@@ -54,6 +54,8 @@ struct Variable {
     declared: Declared,
     ty: SqlType,
     value: Value,
+    /// The cursor was printed already, which can be done once.
+    printed: bool,
 }
 
 impl Variable {
@@ -105,7 +107,7 @@ impl Binds {
             parameters.push((
                 name.clone(),
                 match v.size() {
-                    Some(n) if direction != Dir::In => bind.with_size(n),
+                    Some(n) => bind.with_size(n),
                     _ => bind,
                 },
             ));
@@ -123,6 +125,7 @@ impl Binds {
                     Value::Array(mut items) => items.pop().unwrap_or_default(),
                     value => value,
                 };
+                v.printed = false;
             }
         }
     }
@@ -184,6 +187,7 @@ impl SqlPlus {
             declared: Declared { name: type_name, length },
             ty: sql_type.clone(),
             value: Value::Null,
+            printed: false,
         });
         Ok(())
     }
@@ -210,32 +214,41 @@ impl SqlPlus {
     }
 
     fn print_variable(&mut self, name: &str) -> Outcome {
-        let v = self.binds.find(name).ok_or_else(|| sp2!(552, "Bind variable \"{name}\" not declared."))?;
+        let v = self.binds.find(name).ok_or_else(|| sp2!(552, "Bind variable \"{}\" not declared.", name.to_uppercase()))?;
         if let Value::Cursor(cursor) = &v.value {
             let rows = cursor.rows();
-            // A cursor can be read once.
             if let Some(v) = self.binds.0.iter_mut().find(|v| v.name.eq_ignore_ascii_case(name)) {
                 v.value = Value::Null;
+                v.printed = true;
             }
             let count = self.show_rows(rows, false)?;
             self.row_count(count);
             return Ok(());
         }
         if v.ty == SqlType::Cursor {
+            if !v.printed {
+                self.out.message("ERROR:\nORA-24338: statement handle not executed\n\n");
+            }
             return Err(sp2!(625, "Error printing variable \"{name}\"").into());
+        }
+        if matches!(v.ty, SqlType::Clob | SqlType::NClob | SqlType::Blob | SqlType::Bfile) && matches!(v.value, Value::Null) {
+            return Err(sp2!(1504, "Cannot print uninitialized LOB variable \"{}\"\n", v.name.to_uppercase()).into());
         }
         let sql = format!("SELECT :{} {} FROM DUAL", v.name, v.name);
         let parameters = self.binds.parameters(&[v.name.to_uppercase()], false, None)?;
         let rows = self.connected("PRINT")?.connection.query(&sql, &parameters)?;
         self.show_rows(rows, false)?;
+        self.page.count(1);
         self.out.message("");
         Ok(())
     }
 
-    /// `SET AUTOPRINT`: prints the variables a block referred to.
+    /// `SET AUTOPRINT`: prints the variables a block referred to, the last one first.
     pub fn auto_print(&mut self, names: &[String]) -> Outcome {
-        for name in names {
-            self.print_variable(name)?;
+        for (i, name) in names.iter().enumerate().rev() {
+            if !names[..i].contains(name) {
+                self.print_variable(name)?;
+            }
         }
         Ok(())
     }

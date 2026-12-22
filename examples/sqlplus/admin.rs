@@ -203,6 +203,10 @@ impl SqlPlus {
             self.out.message("Statement processed.");
             return Ok(());
         }
+        // The views could be read with fewer privileges, but the command needs those of an administrator.
+        if c.config().privilege == Privilege::None {
+            return Err(sp2!(0, "ORA-01031: insufficient privileges").into());
+        }
         let query =
             |sql: &str| -> Outcome<Option<String>> { Ok(c.query_row(sql, &()).map_err(plain)?.and_then(|r| r.get(0).ok())) };
         let archiving = query("select log_mode from v$database")?.as_deref() == Some("ARCHIVELOG");

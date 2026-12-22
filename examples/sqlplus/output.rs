@@ -89,6 +89,13 @@ impl Output {
         }
     }
 
+    /// Like [`Output::message`], but never replaces blanks by tabs.
+    pub fn message_with_blanks(&mut self, text: &str) {
+        let tab = std::mem::replace(&mut self.format.tab, false);
+        self.message(text);
+        self.format.tab = tab;
+    }
+
     /// Writes a line of a report. Unless trailing blanks are trimmed it is filled up to the line size.
     pub fn line(&mut self, text: &str) {
         if self.format.html {
@@ -256,6 +263,7 @@ fn compress(text: &str) -> String {
                 out.push('\t');
                 blanks = 0;
             }
+            ' ' if column % STOP == 0 => out.push(' '),
             ' ' => blanks += 1,
             c => {
                 out.extend(std::iter::repeat_n(' ', blanks));
@@ -289,6 +297,7 @@ mod tests {
     fn blanks_become_tabs_at_stops() {
         assert_eq!(compress("a       b"), "a\tb");
         assert_eq!(compress("1234567 8"), "1234567 8");
+        assert_eq!(compress("1234567         7"), "1234567 \t7");
         assert_eq!(compress("123456  8"), "123456\t8");
         assert_eq!(compress("1234567  8"), "1234567  8");
         assert_eq!(compress("a b  c   d    e"), "a b  c\t d    e");

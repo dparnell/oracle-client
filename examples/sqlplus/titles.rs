@@ -271,7 +271,10 @@ fn render_items(items: &[Item], values: &TitleValues) -> Vec<String> {
         }
     }
     place(&mut canvas, align, &mut pending);
-    canvas.end_line();
+    // SKIP at the end ends the last line; it does not start another one.
+    if !matches!(items.last(), Some(Item::Skip(n)) if *n > 0) {
+        canvas.end_line();
+    }
     canvas.lines
 }
 

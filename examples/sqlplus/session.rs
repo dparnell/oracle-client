@@ -12,12 +12,18 @@ pub struct Session {
     pub user: String,
     pub identifier: String,
     pub nls: Nls,
+    /// What the server calls itself.
+    pub banner: String,
 }
 
 impl Session {
-    /// The release as in `SHOW RELEASE`: two digits for each part.
+    /// The release as in `SHOW RELEASE`: two digits for each part. It comes from the banner, which since 18c has fewer
+    /// details than the version that the protocol reports.
     pub fn release(&self) -> String {
-        self.connection.server_version().map(|part| format!("{part:02}")).concat()
+        let release = self.banner.split("Release ").nth(1).and_then(|r| r.split(' ').next()).unwrap_or_default();
+        let parts: Option<Vec<u32>> = release.split('.').map(|part| part.parse().ok()).collect();
+        let parts = parts.filter(|p| p.len() == 5).unwrap_or_else(|| self.connection.server_version().to_vec());
+        parts.iter().map(|part| format!("{part:02}")).collect()
     }
 }
 
@@ -200,8 +206,9 @@ impl SqlPlus {
     pub fn adopt_connection(&mut self, connection: Connection, identifier: String) {
         let user = connection.query_row("select user from dual", &()).ok().flatten().and_then(|r| r.get(0).ok());
         let nls = Nls::read(&connection);
-        self.session =
-            Some(Session { user: user.unwrap_or_else(|| connection.config().user.to_uppercase()), nls, connection, identifier });
+        let user = user.unwrap_or_else(|| connection.config().user.to_uppercase());
+        let banner = connection.server_banner().unwrap_or_default();
+        self.session = Some(Session { user, nls, banner, connection, identifier });
         self.describe_session();
     }
 
@@ -231,7 +238,7 @@ impl SqlPlus {
                 .iter()
                 .find(|(_, p)| *p == s.connection.config().privilege)
                 .map_or(String::new(), |(name, _)| format!("AS {name}"));
-            version = Some((s.connection.server_banner().unwrap_or_default(), s.release()));
+            version = Some((s.banner.clone(), s.release()));
         }
         self.defines.set_text("_CONNECT_IDENTIFIER", identifier);
         self.defines.set_text("_USER", user);
