@@ -3,13 +3,13 @@ use crate::app::SqlPlus;
 use crate::breaks::{computed_text, Accumulator, Break, BreakOn, Compute, Function};
 use crate::columns::{ColumnSpec, Justify, Wrap};
 use crate::format::{format_number, Format};
+use crate::html::table_tag;
 use crate::message::Outcome;
+use crate::nls::XML;
 use crate::output::escape_html;
 use crate::settings::{RecordSeparator, Settings};
-use crate::titles::{TitleValue, TitleValues};
+use crate::titles::{PagedTitle, Place, TitleValue, TitleValues};
 use oraclient::{Column, Number, SqlType, TypeKind, Value};
-
-const XML: &str = "XMLTYPE";
 
 /// Position in the current page.
 #[derive(Debug, Clone, Default)]
@@ -95,7 +95,9 @@ impl Layout {
             (None, format) => {
                 let model = format.or_else(|| Format::parse(&s.number_format));
                 let least = model.as_ref().map_or(s.number_width as usize, Format::width);
-                (heading.iter().map(|h| h.chars().count()).fold(least, usize::max), model)
+                // Cells of HTML tables adapt to their headings by themselves.
+                let headings = if app.out.has_tables() { &[][..] } else { &heading[..] };
+                (headings.iter().map(|h| h.chars().count()).fold(least, usize::max), model)
             }
         };
         Layout {
@@ -295,20 +297,22 @@ impl Report {
             let level = self.groups.iter().position(|g| g.column == Some(i) && !g.spec.duplicates);
             !self.show_all && self.rows > 1 && level.is_some_and(|l| changed.is_none_or(|c| l < c))
         };
+        let repeats: Vec<bool> = (0..fields.len()).map(repeated).collect();
         let cells: Vec<Vec<String>> = self
             .layouts
             .iter()
             .zip(&fields)
             .enumerate()
-            .map(|(i, (layout, f))| if repeated(i) { layout.cell("") } else { layout.value_cell(f) })
+            .map(|(i, (layout, f))| if repeats[i] { layout.cell("") } else { layout.value_cell(f) })
             .collect();
         self.show_all = false;
         self.previous = fields;
-        if app.out.is_html() && !app.settings.markup.preformat {
+        if app.out.has_tables() {
             self.html_row(app, &cells, "td");
+            app.page.left -= 1;
             return Ok(());
         }
-        let lines = self.assemble(&cells, &app.settings);
+        let lines = self.assemble_row(&cells, &app.settings, &repeats);
         let wrapped = lines.len() > 1;
         for line in lines {
             self.print_line(app, &line)?;
@@ -327,8 +331,10 @@ impl Report {
 
     /// Continues after something else was printed between rows.
     pub fn interrupt(&mut self, app: &mut SqlPlus) {
-        self.end_html_table(app);
-        app.page.left = 0;
+        if self.html_table {
+            self.end_html_table(app);
+            app.page.left = 0;
+        }
     }
 
     /// Ends the report after the last row.
@@ -337,17 +343,21 @@ impl Report {
             return Ok(());
         }
         self.end_groups(app, 0, true)?;
-        self.end_html_table(app);
         if app.titles.footer.on {
             if app.titles.footer.page {
                 self.start_page(app)?;
             }
-            for line in render_title(app, crate::titles::Place::Footer) {
-                app.out.line(&line);
-                app.page.left -= 1;
+            if app.out.has_tables() {
+                self.title_below_table(app, Place::Footer);
+            } else {
+                self.print_title(app, Place::Footer);
             }
         }
         self.bottom_title(app);
+        self.end_html_table(app);
+        if app.out.is_html() && !app.out.has_tables() {
+            app.out.markup("</pre>");
+        }
         Ok(())
     }
 
@@ -369,11 +379,14 @@ impl Report {
             let (page, skip) = (self.groups[i].spec.page, self.groups[i].spec.skip);
             if page && !last {
                 app.page.ended = true;
-            } else if !page {
+            } else if !page && !app.out.has_tables() {
                 for _ in 0..skip {
                     if app.settings.page_size > 0 && app.page.left <= self.reserved(app) {
-                        // The rest is not carried over to the next page.
-                        break;
+                        // The rest is not carried over to the next page, unless computed lines follow.
+                        if !last || self.groups[..i].iter().all(|g| g.computes.is_empty()) {
+                            break;
+                        }
+                        self.start_page(app)?;
                     }
                     app.out.line("");
                     app.page.left -= 1;
@@ -399,29 +412,22 @@ impl Report {
         // The rule also shows the columns of the inner breaks, up to one that has computations itself.
         let inner = self.groups[group + 1..].iter().take_while(|g| g.computes.is_empty());
         let broken: Vec<usize> = own_column.into_iter().chain(inner.filter_map(|g| g.column)).collect();
-        let html = app.out.is_html() && !app.settings.markup.preformat;
-        if !html {
-            let rule: Vec<Vec<String>> = self
-                .layouts
-                .iter()
-                .enumerate()
-                .map(|(i, l)| {
-                    let c = if computed(i) {
-                        "-"
-                    } else if broken.contains(&i) {
-                        "*"
-                    } else {
-                        " "
-                    };
-                    vec![c.repeat(l.width)]
-                })
-                .collect();
-            for line in self.assemble(&rule, &app.settings) {
-                if !line.trim().is_empty() {
-                    self.print_line(app, &line)?;
-                }
-            }
-        }
+        let rule: Vec<Vec<String>> = self
+            .layouts
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let c = if computed(i) {
+                    "-"
+                } else if broken.contains(&i) {
+                    "*"
+                } else {
+                    " "
+                };
+                vec![c.repeat(l.width)]
+            })
+            .collect();
+        self.print_computed(app, &rule)?;
         let mut functions: Vec<Function> = computes.iter().flat_map(|(c, ..)| c.functions.iter().map(|f| f.0)).collect();
         functions.sort();
         functions.dedup();
@@ -443,21 +449,27 @@ impl Report {
                 if let Some(value) = values.result(function) {
                     let is_number = matches!(value, Value::Number(_) | Value::Float(_) | Value::Double(_));
                     let text = match (&value, &layout.model) {
-                        (Value::Number(n), Some(Format::Number(model))) => format_number(n, model),
+                        (Value::Number(n), Some(Format::Number(model))) if !function.counts() => format_number(n, model),
                         _ if is_number => format!("{:>1$}", computed_text(&value, layout.number_width), layout.width),
                         _ => self::text(app, &value, column, layout)?,
                     };
                     cells[column] = vec![layout.align(&text)];
                 }
             }
-            if html {
-                self.html_row(app, &cells, "td");
-                continue;
-            }
-            for line in self.assemble(&cells, &app.settings) {
-                if !line.trim().is_empty() {
-                    self.print_line(app, &line)?;
-                }
+            self.print_computed(app, &cells)?;
+        }
+        Ok(())
+    }
+
+    /// Prints a row of computed values, or the rule above them.
+    fn print_computed(&mut self, app: &mut SqlPlus, cells: &[Vec<String>]) -> Outcome {
+        if app.out.has_tables() {
+            self.html_row(app, cells, "td");
+            return Ok(());
+        }
+        for line in self.assemble(cells, &app.settings) {
+            if !line.trim().is_empty() {
+                self.print_line(app, &line)?;
             }
         }
         Ok(())
@@ -468,7 +480,7 @@ impl Report {
     /// Lines at the end of a page that belong to the bottom title.
     fn reserved(&self, app: &SqlPlus) -> i64 {
         if app.titles.bottom.on {
-            render_title(app, crate::titles::Place::Bottom).len() as i64
+            title_lines(app, Place::Bottom).len() as i64
         } else {
             0
         }
@@ -493,54 +505,63 @@ impl Report {
         if app.settings.page_size == 0 || !app.titles.bottom.on || app.page.number == 0 {
             return;
         }
-        let lines = render_title(app, crate::titles::Place::Bottom);
-        if !app.out.is_html() {
+        if app.out.has_tables() {
+            self.title_below_table(app, Place::Bottom);
+        } else {
+            let lines = title_lines(app, Place::Bottom);
             let blank = app.page.left - lines.len() as i64;
             app.out.blank_lines(blank.max(0) as usize);
-        }
-        for line in lines {
-            app.out.line(&line);
+            for line in lines {
+                app.out.line(&line);
+            }
         }
         app.page.left = 0;
     }
 
     fn start_page(&mut self, app: &mut SqlPlus) -> Outcome {
-        self.end_html_table(app);
         self.bottom_title(app);
         app.pause_page()?;
         app.page.number += 1;
         app.page.left = i64::from(app.settings.page_size);
         app.page.ended = false;
         self.show_all = true;
-        let html = app.out.is_html() && !app.settings.markup.preformat;
-        match app.settings.new_page {
-            _ if html => {}
-            Some(0) => app.out.prompt("\u{c}"),
-            Some(n) => {
-                app.out.blank_lines(n as usize);
-                app.page.left -= i64::from(n);
+        let tables = app.out.has_tables();
+        let with_header = app.titles.header.on && app.page.number == 1;
+        // Without titles, a page of an HTML table only repeats the headings.
+        let new_table = tables && (!self.html_table || app.titles.top.on || with_header);
+        if !tables {
+            if app.out.is_html() && self.rows == 1 {
+                app.out.markup("<pre>");
             }
-            None => {}
-        }
-        if app.titles.top.on {
-            for line in render_title(app, crate::titles::Place::Top) {
-                app.out.line(&line);
-                app.page.left -= 1;
-            }
-        }
-        if app.titles.header.on && app.page.number == 1 {
-            for line in render_title(app, crate::titles::Place::Header) {
-                app.out.line(&line);
-                app.page.left -= 1;
-            }
-            if app.titles.header.page {
-                return self.start_page(app);
+            match app.settings.new_page {
+                Some(0) => app.out.prompt("\u{c}"),
+                Some(n) => {
+                    app.out.blank_lines(n as usize);
+                    app.page.left -= i64::from(n);
+                }
+                None => {}
             }
         }
-        if html {
-            let table = app.settings.markup.table.clone();
-            app.out.markup("<p>");
-            app.out.markup(&if table.is_empty() { "<table>".into() } else { format!("<table {table}>") });
+        let mut titled = false;
+        for (place, shown) in [(Place::Top, app.titles.top.on), (Place::Header, with_header)] {
+            if !shown {
+                continue;
+            }
+            if tables {
+                self.title_above_table(app, place);
+                titled = true;
+            } else {
+                self.print_title(app, place);
+                if place == Place::Header && app.titles.header.page {
+                    return self.start_page(app);
+                }
+            }
+        }
+        if new_table {
+            if !titled {
+                app.out.markup("<p>");
+            }
+            app.out.markup(&table_tag(&app.settings));
             self.html_table = true;
         }
         if app.settings.heading {
@@ -549,6 +570,41 @@ impl Report {
         // Even a page that is too small for its titles and headings has one more line.
         app.page.left = app.page.left.max(self.reserved(app) + 1);
         Ok(())
+    }
+
+    fn print_title(&mut self, app: &mut SqlPlus, place: Place) {
+        for line in title_lines(app, place) {
+            app.out.line(&line);
+            app.page.left -= 1;
+        }
+    }
+
+    /// Writes a title as an HTML table. The original has an empty table for the report before it.
+    fn title_above_table(&mut self, app: &mut SqlPlus, place: Place) {
+        if !self.html_table {
+            app.out.markup(&table_tag(&app.settings));
+            self.html_table = true;
+        }
+        self.end_html_table(app);
+        let title = render_title(app, place);
+        if matches!(title, PagedTitle::Plain { .. }) {
+            app.out.markup("<p>");
+        }
+        app.out.title_table(&title);
+    }
+
+    fn title_below_table(&mut self, app: &mut SqlPlus, place: Place) {
+        let title = render_title(app, place);
+        if matches!(title, PagedTitle::Plain { .. }) {
+            if std::mem::take(&mut self.html_table) {
+                app.out.markup("</table>");
+            }
+            return app.out.title_table(&title);
+        }
+        self.end_html_table(app);
+        app.out.title_table(&title);
+        app.out.markup(&table_tag(&app.settings));
+        self.html_table = true;
     }
 
     fn headings(&mut self, app: &mut SqlPlus) {
@@ -585,17 +641,30 @@ impl Report {
 
     // ---- Lines --------------------------------------------------------------------------------------------------
 
-    /// Places the cells of a row beside each other.
+    /// Places cells beside each other.
     fn assemble(&self, cells: &[Vec<String>], s: &Settings) -> Vec<String> {
+        self.assemble_row(cells, s, &[])
+    }
+
+    /// Like [`Report::assemble`], without the separators between columns whose values are repeated.
+    fn assemble_row(&self, cells: &[Vec<String>], s: &Settings, repeats: &[bool]) -> Vec<String> {
+        let blank = " ".repeat(s.column_separator.chars().count());
+        let is_repeated = |i: usize| repeats.get(i).copied().unwrap_or(false);
         let mut out = Vec::new();
         for line in &self.lines {
             let height = line.iter().map(|&i| cells[i].len()).max().unwrap_or(0);
             for row in 0..height {
-                let parts: Vec<String> = line
-                    .iter()
-                    .map(|&i| cells[i].get(row).cloned().unwrap_or_else(|| " ".repeat(self.layouts[i].width)))
-                    .collect();
-                out.push(parts.join(&s.column_separator));
+                let mut text = String::new();
+                for (position, &i) in line.iter().enumerate() {
+                    if let Some(before) = position.checked_sub(1).map(|p| line[p]) {
+                        text += if is_repeated(before) && is_repeated(i) { &blank } else { &s.column_separator };
+                    }
+                    match cells[i].get(row) {
+                        Some(cell) => text += cell,
+                        None => text.extend(std::iter::repeat_n(' ', self.layouts[i].width)),
+                    }
+                }
+                out.push(text);
             }
         }
         out
@@ -613,7 +682,7 @@ impl Report {
             let separator = if tag == "th" { "\n<br>\n" } else { "\n" };
             let text = cells[i]
                 .iter()
-                .map(|l| if layout.numeric { l.as_str() } else { l.trim_end() })
+                .map(|l| l.trim_end())
                 .collect::<Vec<_>>()
                 .join(separator);
             let map = layout.entity_map.unwrap_or(app.settings.markup.entity_map);
@@ -628,7 +697,6 @@ impl Report {
             app.out.markup(&format!("</{tag}>"));
         }
         app.out.markup("</tr>");
-        app.page.left -= 1;
     }
 
     fn end_html_table(&mut self, app: &mut SqlPlus) {
@@ -769,8 +837,11 @@ fn julian_date(n: &Number) -> String {
 }
 
 /// Lines of a title on the current page.
-fn render_title(app: &SqlPlus, place: crate::titles::Place) -> Vec<String> {
-    use crate::titles::Place;
+fn title_lines(app: &SqlPlus, place: Place) -> Vec<String> {
+    render_title(app, place).text(app.settings.line_size as usize)
+}
+
+fn render_title(app: &SqlPlus, place: Place) -> PagedTitle {
     let title = match place {
         Place::Top => &app.titles.top,
         Place::Bottom => &app.titles.bottom,
@@ -793,7 +864,7 @@ fn render_title(app: &SqlPlus, place: crate::titles::Place) -> Vec<String> {
     };
     let date = (place == Place::Top).then(|| crate::timing::today("%a %b %d"));
     let values = TitleValues { page: app.page.number, line_size: app.settings.line_size as usize, variable: &variable };
-    title.render(&values, date.as_deref(), &app.buffer.text(), app.settings.heading_separator)
+    title.on_page(&values, date, &app.buffer.text(), app.settings.heading_separator)
 }
 
 #[cfg(test)]

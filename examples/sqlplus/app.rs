@@ -54,6 +54,8 @@ pub struct SqlPlus {
     pub silent: bool,
     /// Set when the program is to end.
     pub exit: Option<ExitStatus>,
+    /// Text of the current command, for the error log.
+    pub command: String,
     /// The last object created with compilation errors, as `TYPE NAME`.
     pub last_compiled: Option<String>,
     /// Commands separated by `SET CMDSEP` that are still to be executed.
@@ -70,6 +72,7 @@ impl SqlPlus {
             buffer: Buffer::default(),
             titles: Titles::default(),
             page: Page::default(),
+            command: String::new(),
             columns: Columns::built_in(),
             attributes: Columns::default(),
             breaks: Vec::new(),
@@ -258,6 +261,7 @@ impl SqlPlus {
         let text = if complete { line } else { self.join_command(line)? };
         let text = text.trim();
         let text = self.settings.sql_terminator.and_then(|c| text.strip_suffix(c)).unwrap_or(text).to_string();
+        self.command.clone_from(&text);
         self.execute_command(&text)
     }
 

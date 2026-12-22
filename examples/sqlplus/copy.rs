@@ -3,7 +3,7 @@ use crate::app::SqlPlus;
 use crate::lexer::{lookup, Keyword, Words};
 use crate::message::{sp2, Failure, Outcome};
 use crate::session::Logon;
-use oraclient::{Column, Connection, SqlType, Value};
+use oraclient::{Column, Connection, Error, SqlType, Value};
 
 const USAGE: &str = "usage: COPY FROM <db> TO <db> <opt> <table> { (<cols>) } USING <sel>\n  <db>   : database string, e.g., hr/your_password@d:chicago-mktg\n  <opt>  : ONE of the keywords: APPEND, CREATE, INSERT or REPLACE\n  <table>: name of the destination table\n  <cols> : a comma-separated list of destination column aliases\n  <sel>  : any valid SQL SELECT statement\nA missing FROM or TO clause uses the current SQL*Plus connection.";
 
@@ -98,6 +98,16 @@ fn copy_error(code: u32, text: &str) -> Failure {
     sp2!(0, "\nCPY-{code:04}: {text}\n").into()
 }
 
+/// Shows the query from the position of the error on.
+fn query_error(query: &str, error: &Error) -> Failure {
+    let place = match error {
+        Error::Db(e) => usize::try_from(e.offset).ok().and_then(|n| query.get(n..)),
+        _ => None,
+    };
+    let place = place.map(|rest| format!("{}\n{}\n", sp2!(502, "{rest}"), sp2!(503, "*"))).unwrap_or_default();
+    Failure::Usage(format!("\n{place}{}\n\n", sp2!(501, "Error in SELECT statement: {error}")))
+}
+
 impl SqlPlus {
     /// `COPY {FROM database | TO database} {APPEND | CREATE | INSERT | REPLACE} table [(column, ...)] USING query`
     pub fn copy(&mut self, args: &str) -> Outcome {
@@ -109,7 +119,7 @@ impl SqlPlus {
         let source = self.copy_connection(&request.from)?;
         let target = self.copy_connection(&request.to)?;
         let (batch_size, commit_every) = (self.settings.arraysize as usize, self.settings.copy_commit as usize);
-        let in_query = |error: oraclient::Error| Failure::from(sp2!(501, "Error in SELECT statement: {error}"));
+        let in_query = |error: oraclient::Error| query_error(&request.query, &error);
         let mut statement = source.prepare(&request.query);
         statement.fetch_size(self.settings.arraysize);
         let rows = statement.query(&()).map_err(in_query)?;
@@ -187,14 +197,21 @@ impl SqlPlus {
         let shown = table.to_uppercase();
         let exists = target.query_row(&format!("SELECT 1 FROM {table} WHERE 1 = 0"), &()).is_ok();
         match (request.mode, exists) {
-            (Mode::Append | Mode::Insert, true) => return Ok(()),
+            (Mode::Append | Mode::Insert, true) => {
+                let present = target.prepare(&format!("SELECT * FROM {table}")).describe()?;
+                let known = |name: &String| present.iter().any(|c| c.name.eq_ignore_ascii_case(name.trim_matches('"')));
+                return match names.iter().all(known) {
+                    true => Ok(()),
+                    false => Err(copy_error(4, "Source and destination table column names don't match")),
+                };
+            }
             (Mode::Replace, true) => {
                 target.execute(&format!("DROP TABLE {table}"), &())?;
                 self.out.message(&format!("Table {shown} dropped.\n"));
             }
-            (Mode::Insert, false) => return Err(sp2!(0, "ERROR:\nORA-00942: table or view does not exist\n\n").into()),
+            (Mode::Insert, false) => return Err(sp2!(0, "\nERROR:\nORA-00942: table or view does not exist\n\n").into()),
             (Mode::Create, true) => {
-                return Err(sp2!(0, "ERROR:\nORA-00955: name is already used by an existing object\n\n").into())
+                return Err(sp2!(0, "\nERROR:\nORA-00955: name is already used by an existing object\n\n").into())
             }
             (_, false) => {}
         }

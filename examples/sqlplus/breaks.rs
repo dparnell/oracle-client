@@ -76,6 +76,13 @@ pub enum Function {
     Variance,
 }
 
+impl Function {
+    /// Whether the result is a number of rows, to which the format of the column does not apply.
+    pub fn counts(self) -> bool {
+        matches!(self, Function::Count | Function::Number)
+    }
+}
+
 const FUNCTIONS: &[(Keyword, Function, &str)] = &[
     (Keyword("avg", 0), Function::Average, "avg"),
     (Keyword("count", 3), Function::Count, "count"),

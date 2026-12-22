@@ -1,6 +1,7 @@
 //! `DESCRIBE`: the columns of tables, the arguments of subprograms, and the parts of types.
 use crate::app::SqlPlus;
-use crate::message::{sp2, Failure, Outcome};
+use crate::html::table_tag;
+use crate::message::{Failure, Outcome};
 use oraclient::describe::{Argument, ColumnInfo, Detail, Method, MethodKind, Subprogram};
 use oraclient::Connection;
 
@@ -91,29 +92,41 @@ impl SqlPlus {
         if let Some((object, link)) = name.split_once('@') {
             return self.describe_query(&format!("{object}@{link}"));
         }
-        let missing = || sp2!(0, "ERROR:\nORA-04043: object {name} does not exist\n\n");
-        let found = c.describe(name).map_err(|e| if e.code().is_none() { Failure::from(missing()) } else { e.into() })?;
+        let missing = format!("ERROR:\nORA-04043: object {name} does not exist");
+        let found = match c.describe(name) {
+            Ok(found) => found,
+            Err(e) if e.code().is_some() => return Err(e.into()),
+            Err(_) => {
+                self.out.database_error(None, &missing);
+                return Ok(());
+            }
+        };
         // Members of a package cannot be described on their own.
         if name.contains('.') && !name.contains('"') && matches!(found.detail, Detail::Package(_)) {
             let object = name.rsplit('.').next().unwrap_or(name);
             if !object.eq_ignore_ascii_case(&found.name) {
-                return Err(missing().into());
+                self.out.database_error(None, &missing);
+                return Ok(());
             }
+        }
+        let framed = self.out.is_html() && !self.out.has_tables();
+        if framed {
+            self.out.markup("<pre>");
         }
         match found.detail {
             Detail::Table { columns, .. } => {
                 self.column_table(&c, &columns)?;
-                self.out.message("");
+                self.out.blank_lines(1);
             }
             Detail::Subprogram(s) => {
-                self.show_subprogram(&Subprogram { name: name.into(), ..s });
-                self.out.message("");
+                self.show_subprogram(&Subprogram { name: name.into(), ..s }, false);
+                self.out.blank_lines(1);
             }
             Detail::Package(list) => {
                 for s in &list {
-                    self.show_subprogram(s);
+                    self.show_subprogram(s, true);
                 }
-                self.out.message("");
+                self.out.blank_lines(1);
             }
             Detail::Type { mut attributes, collection, mut methods, supertype, is_final, instantiable } => {
                 if let Some(text) = collection {
@@ -122,28 +135,31 @@ impl SqlPlus {
                     if let Some(Detail::Type { attributes: a, methods: m, .. }) = named_type(&c, element) {
                         (attributes, methods) = (a, m);
                     }
-                    self.out.message(&format!(" {name} {}", collection_text(&text)));
+                    self.out.put_text(&format!(" {name} {}", collection_text(&text)));
                 }
                 if let Some((owner, parent)) = supertype {
-                    self.out.message(&format!(" {name} extends {owner}.{parent}"));
+                    self.out.put_text(&format!(" {name} extends {owner}.{parent}"));
                 }
                 if !is_final {
-                    self.out.message(&format!(" {name} is NOT FINAL"));
+                    self.out.put_text(&format!(" {name} is NOT FINAL"));
                 }
                 if !instantiable {
-                    self.out.message(&format!(" {name} IS NOT INSTANTIABLE"));
+                    self.out.put_text(&format!(" {name} IS NOT INSTANTIABLE"));
                 }
                 if !attributes.is_empty() {
                     self.column_table(&c, &attributes)?;
                 }
                 self.show_methods(&methods);
-                self.out.message("");
+                self.out.blank_lines(1);
             }
             Detail::Synonym { owner, name, link: Some(link) } => {
                 let object = if owner.is_empty() { name } else { format!("{owner}.{name}") };
                 return self.describe_query(&format!("{object}@{link}"));
             }
-            _ => return Err(missing().into()),
+            _ => self.out.database_error(None, &missing),
+        }
+        if framed {
+            self.out.markup("</pre>");
         }
         Ok(())
     }
@@ -169,7 +185,7 @@ impl SqlPlus {
             })
             .collect();
         self.column_table(&c, &columns)?;
-        self.out.message("");
+        self.out.blank_lines(1);
         Ok(())
     }
 
@@ -178,12 +194,15 @@ impl SqlPlus {
         let options = self.settings.describe;
         let mut entries = Vec::new();
         expand(c, columns, 1, 0, options.depth as usize, &mut entries);
+        if self.out.has_tables() {
+            return self.html_columns(&entries);
+        }
         let (mut name_width, type_width) = widths(self.settings.line_size as usize);
         let number_width = if options.line_numbers { NUMBER_WIDTH } else { 0 };
         name_width = name_width.saturating_sub(number_width);
         let margin = " ".repeat(number_width);
-        self.out.message(&format!("{margin} {:<name_width$} {:<8} Type", "Name", "Null?"));
-        self.out.message(&format!("{margin} {} -------- {}", "-".repeat(name_width), "-".repeat(type_width)));
+        self.out.put_text(&format!("{margin} {:<name_width$} {:<8} Type", "Name", "Null?"));
+        self.out.put_text(&format!("{margin} {} -------- {}", "-".repeat(name_width), "-".repeat(type_width)));
         for (i, e) in entries.iter().enumerate() {
             let indent = if options.indent { "  ".repeat(e.level - 1) } else { String::new() };
             let number = match (options.line_numbers, e.parent) {
@@ -194,20 +213,46 @@ impl SqlPlus {
             let nullable = if e.nullable { "" } else { "NOT NULL" };
             // Long types continue below.
             let types = crate::report::wrap_characters(&e.data_type, type_width);
-            self.out.message(&format!("{number} {:<name_width$} {nullable:<8} {}", format!("{indent}{}", e.name), types[0]));
+            self.out.put_text(&format!("{number} {:<name_width$} {nullable:<8} {}", format!("{indent}{}", e.name), types[0]));
             for more in &types[1..] {
-                self.out.message(&format!("{margin} {:<name_width$} {:<8} {more}", "", ""));
+                self.out.put_text(&format!("{margin} {:<name_width$} {:<8} {more}", "", ""));
             }
             self.show_methods(&e.methods);
         }
         Ok(())
     }
 
-    fn show_subprogram(&mut self, s: &Subprogram) {
-        self.out.message(&match result_type(s) {
-            Some(ty) => format!("FUNCTION {} RETURNS {ty}", s.name),
-            None => format!("PROCEDURE {}", s.name),
-        });
+    fn html_columns(&mut self, entries: &[Entry]) -> Outcome {
+        let rows: Vec<Vec<String>> = entries
+            .iter()
+            .map(|e| vec![e.name.clone(), if e.nullable { "" } else { "NOT NULL" }.into(), e.data_type.clone()])
+            .collect();
+        self.out.table(&table_tag(&self.settings), &["Name", "Null?", "Type"], &rows);
+        for e in entries {
+            self.show_methods(&e.methods);
+        }
+        Ok(())
+    }
+
+    /// The first line of a subprogram: its kind, its name and the type of its result.
+    fn show_signature(&mut self, kind: &str, name: &str, result: Option<&str>) {
+        if !self.out.has_tables() {
+            let result = result.map(|r| format!(" RETURNS {r}")).unwrap_or_default();
+            return self.out.put_text(&format!("{kind} {name}{result}"));
+        }
+        self.out.labelled(&format!("{kind} "), name, if result.is_some() { "" } else { "\n" });
+        if let Some(result) = result {
+            self.out.labelled(" RETURNS ", result, "");
+        }
+    }
+
+    fn show_subprogram(&mut self, s: &Subprogram, packaged: bool) {
+        let result = result_type(s);
+        let kind = if result.is_some() { "FUNCTION" } else { "PROCEDURE" };
+        self.show_signature(kind, &s.name, result.as_deref());
+        if packaged && result.is_none() {
+            self.out.end_command();
+        }
         self.show_arguments(s);
     }
 
@@ -216,12 +261,23 @@ impl SqlPlus {
         if arguments.is_empty() {
             return;
         }
-        self.out.message(" Argument Name                  Type                    In/Out Default?");
-        self.out.message(" ------------------------------ ----------------------- ------ --------");
+        if self.out.has_tables() {
+            let rows: Vec<Vec<String>> = arguments
+                .iter()
+                .map(|a| {
+                    let default = if a.has_default { "DEFAULT" } else { "" };
+                    vec![a.name.clone(), argument_type(a), a.mode.clone(), default.into()]
+                })
+                .collect();
+            let headings = ["Argument Name", "Type", "In/Out", "Default?"];
+            return self.out.table(&table_tag(&self.settings), &headings, &rows);
+        }
+        self.out.put_text(" Argument Name                  Type                    In/Out Default?");
+        self.out.put_text(" ------------------------------ ----------------------- ------ --------");
         for a in arguments {
             let default = if a.has_default { "DEFAULT" } else { "" };
             let line = format!(" {:<30} {:<23} {:<6} {default}", a.name, argument_type(a), a.mode);
-            self.out.message(line.trim_end());
+            self.out.put_text(line.trim_end());
         }
     }
 
@@ -230,7 +286,12 @@ impl SqlPlus {
             let s = &m.subprogram;
             // Only what has a result or arguments gets a heading.
             if !s.arguments.is_empty() {
-                self.out.message("\nMETHOD\n------");
+                if self.out.has_tables() {
+                    self.out.labelled("", "METHOD", "");
+                    self.out.markup("<br>");
+                } else {
+                    self.out.put_text("\nMETHOD\n------");
+                }
             }
             let prefix = if m.is_final { " FINAL" } else { "" };
             let kind = match m.kind {
@@ -240,11 +301,12 @@ impl SqlPlus {
                 MethodKind::Map => "MAP MEMBER",
                 MethodKind::Order => "ORDER MEMBER",
             };
-            self.out.message(&match result_type(s) {
-                _ if m.kind == MethodKind::Constructor => format!("{prefix} {kind} FUNCTION {} RETURNS SELF AS RESULT", s.name),
-                Some(ty) => format!("{prefix} {kind} FUNCTION {} RETURNS {ty}", s.name),
-                None => format!("{prefix} {kind} PROCEDURE {}", s.name),
-            });
+            let result = match m.kind {
+                MethodKind::Constructor => Some("SELF AS RESULT".into()),
+                _ => result_type(s),
+            };
+            let unit = if result.is_some() { "FUNCTION" } else { "PROCEDURE" };
+            self.show_signature(&format!("{prefix} {kind} {unit}"), &s.name, result.as_deref());
             self.show_arguments(s);
         }
     }

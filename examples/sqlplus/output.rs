@@ -36,6 +36,8 @@ struct Spool {
 #[derive(Debug, Clone, Default)]
 struct Format {
     html: bool,
+    /// Columns are laid out with blanks although the output is HTML.
+    preformat: bool,
     entity_map: bool,
     tab: bool,
     trim_output: bool,
@@ -62,6 +64,7 @@ impl Output {
     pub fn adopt(&mut self, s: &Settings) {
         self.format = Format {
             html: s.markup.html,
+            preformat: s.markup.preformat,
             entity_map: s.markup.entity_map,
             tab: s.tab,
             trim_output: s.trim_output,
@@ -78,6 +81,11 @@ impl Output {
         self.format.html
     }
 
+    /// Whether columns are cells of HTML tables.
+    pub fn has_tables(&self) -> bool {
+        self.format.html && !self.format.preformat
+    }
+
     /// Writes a message of one or more lines.
     pub fn message(&mut self, text: &str) {
         let text = self.escape(text);
@@ -89,17 +97,23 @@ impl Output {
         }
     }
 
-    /// Like [`Output::message`], but never replaces blanks by tabs.
-    pub fn message_with_blanks(&mut self, text: &str) {
+    /// Writes lines that need no line break in HTML, because they stand in a block of their own.
+    pub fn put_text(&mut self, text: &str) {
+        let text = self.escape(text);
+        self.markup(&text);
+    }
+
+    /// Like [`Output::markup`], but never replaces blanks by tabs.
+    pub fn markup_with_blanks(&mut self, text: &str) {
         let tab = std::mem::replace(&mut self.format.tab, false);
-        self.message(text);
+        self.markup(text);
         self.format.tab = tab;
     }
 
     /// Writes a line of a report. Unless trailing blanks are trimmed it is filled up to the line size.
     pub fn line(&mut self, text: &str) {
         if self.format.html {
-            return self.put(&self.escape(text), true);
+            return self.put(self.escape(text).trim_end_matches(' '), true);
         }
         let trimmed = text.trim_end_matches(' ');
         let padded = if self.format.trim_output && self.format.trim_spool {

@@ -155,9 +155,9 @@ impl SqlPlus {
         if rows == 0 {
             self.out.message("\nno rows selected\n");
         } else if rows < u64::from(self.settings.feedback) {
-            self.out.message("");
+            self.out.blank_lines(1);
         } else {
-            self.out.message(&format!("\n{rows} row{} selected.\n", if rows == 1 { "" } else { "s" }));
+            self.out.notice(&format!("{rows} row{} selected.", if rows == 1 { "" } else { "s" }));
         }
     }
 
@@ -172,12 +172,12 @@ impl SqlPlus {
                 .map(|w| w.chars().take(1).chain(w.chars().skip(1).flat_map(char::to_lowercase)).collect())
                 .collect();
             self.last_compiled = Some(format!("{kind} {name}"));
-            self.out.message(&format!("\nWarning: {} {verb} with compilation errors.\n", shown.join(" ")));
+            self.out.warning(&format!("Warning: {} {verb} with compilation errors.", shown.join(" ")));
             return;
         }
         if self.settings.feedback > 0 {
             if let Some(text) = sentence(sql, rows) {
-                self.out.message(&format!("\n{text}\n"));
+                self.out.notice(&text);
             }
         }
     }
@@ -203,6 +203,7 @@ impl SqlPlus {
         let unit = if given.is_empty() { self.last_compiled.clone() } else { Some(given) };
         let Some(unit) = unit else {
             self.out.message("No errors.");
+            self.out.end_command();
             return Ok(());
         };
         let usage = || crate::message::Failure::Usage(USAGE.into());
@@ -225,10 +226,12 @@ impl SqlPlus {
         let connection = self.connected("SHOW ERRORS")?.connection.clone();
         if connection.query_row(&sql, &parameters)?.is_none() {
             self.out.message("No errors.");
+            self.out.end_command();
             return Ok(());
         }
-        self.out.message(&format!("Errors for {kind} {}:", full_name.to_uppercase()));
+        self.out.put_text(&format!("Errors for {kind} {}:", full_name.to_uppercase()));
         self.show_rows(connection.query(&sql, &parameters)?, false)?;
+        self.out.end_command();
         Ok(())
     }
 

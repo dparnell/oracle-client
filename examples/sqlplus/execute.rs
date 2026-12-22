@@ -97,7 +97,7 @@ impl SqlPlus {
                 let rows = prepared.query(&parameters)?;
                 let count = self.show_rows(rows, trace.trace_only)?;
                 if let Some(s) = &mut snapshot {
-                    s.rows = count;
+                    self.end_statistics(s, count)?;
                 }
                 self.show_server_output()?;
                 self.row_count(count);
@@ -106,7 +106,7 @@ impl SqlPlus {
             let executed = prepared.execute(&parameters)?;
             self.binds.assign(&names, &executed);
             if let Some(s) = &mut snapshot {
-                s.rows = executed.rows;
+                self.end_statistics(s, executed.rows)?;
             }
             for cursor in &executed.results {
                 let count = self.show_rows(cursor.rows(), false)?;
@@ -158,8 +158,8 @@ impl SqlPlus {
                 Err(error) if report.rows() == 0 => return Err(error.into()),
                 Err(error) => {
                     // The rows that came before the error stay.
-                    report.finish(self)?;
                     self.show_error(&error, "");
+                    report.finish(self)?;
                     let count = report.rows();
                     self.row_count(count);
                     return Err(Failure::Reported(error));
@@ -262,7 +262,7 @@ impl SqlPlus {
         let position = match error {
             Error::Db(e) if !sql.is_empty() => usize::try_from(e.offset).unwrap_or(0),
             _ => {
-                self.out.message(&format!("ERROR:\n{text}\n\n"));
+                self.out.database_error(None, &format!("ERROR:\n{text}"));
                 return;
             }
         };
@@ -273,6 +273,7 @@ impl SqlPlus {
         let line = sql.split('\n').nth(number).unwrap_or_default();
         // EXECUTE's block ends with a line break, which shows.
         let gap = if sql.ends_with('\n') { "\n" } else { "" };
-        self.out.message_with_blanks(&format!("{line}\n{gap}{}*\nERROR at line {}:\n{text}\n\n", " ".repeat(column), number + 1));
+        let place = format!("{line}\n{gap}{}*", " ".repeat(column));
+        self.out.database_error(Some(&place), &format!("ERROR at line {}:\n{text}", number + 1));
     }
 }

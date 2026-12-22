@@ -48,6 +48,39 @@ pub struct Title {
     spec: Spec,
 }
 
+/// A line of a title.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TitleLine {
+    pub text: String,
+    /// What is on the left, in the center and on the right.
+    pub parts: [String; 3],
+}
+
+/// The contents of a title on a certain page.
+pub enum PagedTitle {
+    Plain { date: Option<String>, centered: Vec<String>, page: u32 },
+    Lines(Vec<TitleLine>),
+}
+
+impl PagedTitle {
+    /// The title as text. An old-form top title begins with the date and the page number, and an empty line follows.
+    pub fn text(self, width: usize) -> Vec<String> {
+        let (date, centered, page) = match self {
+            PagedTitle::Lines(lines) => return lines.into_iter().map(|l| l.text).collect(),
+            PagedTitle::Plain { date, centered, page } => (date, centered, page),
+        };
+        let centered = centered.iter().map(|part| " ".repeat((width - part.chars().count()) / 2) + part);
+        match date {
+            None => centered.collect(),
+            Some(date) => {
+                let page = format!("page {page:4}");
+                let first = format!("{date}{page:>0$}", width.saturating_sub(date.len()));
+                std::iter::once(first).chain(centered).chain([String::new()]).collect()
+            }
+        }
+    }
+}
+
 /// What titles can refer to.
 pub struct TitleValues<'a> {
     pub page: u32,
@@ -109,28 +142,17 @@ impl Title {
         Ok(())
     }
 
-    /// Lines of the title. An old-form top title begins with the date and the page number, and an empty line follows.
-    pub fn render(&self, values: &TitleValues, date: Option<&str>, buffer: &str, separator: Option<char>) -> Vec<String> {
+    /// The title for a page. The date is only for an old-form top title.
+    pub fn on_page(&self, values: &TitleValues, date: Option<String>, buffer: &str, separator: Option<char>) -> PagedTitle {
         let width = values.line_size;
         let text = match &self.spec {
-            Spec::Items { items, .. } => return render_items(items, values),
+            Spec::Items { items, .. } => return PagedTitle::Lines(render_items(items, values)),
             Spec::Plain(t) => t.clone(),
-            Spec::Missing if self.of_report => return vec![String::new()],
+            Spec::Missing if self.of_report => return PagedTitle::Lines(vec![TitleLine::default()]),
             Spec::Missing => buffer.lines().next().unwrap_or_default().chars().take(width).collect(),
         };
-        let mut lines = Vec::new();
-        if let Some(date) = date {
-            let page = format!("page {:4}", values.page);
-            lines.push(format!("{date}{page:>0$}", width.saturating_sub(date.len())));
-        }
-        for part in split(&text, separator) {
-            let part: String = part.chars().take(width).collect();
-            lines.push(" ".repeat((width - part.chars().count()) / 2) + &part);
-        }
-        if date.is_some() {
-            lines.push(String::new());
-        }
-        lines
+        let centered = split(&text, separator).iter().map(|part| part.chars().take(width).collect()).collect();
+        PagedTitle::Plain { date, centered, page: values.page }
     }
 }
 
@@ -196,8 +218,9 @@ fn parse(words: &mut Words) -> Outcome<Vec<Item>> {
 /// Lines with a cursor. Parts are placed over blanks.
 #[derive(Default)]
 struct Canvas {
-    lines: Vec<String>,
+    lines: Vec<TitleLine>,
     line: Vec<char>,
+    parts: [String; 3],
     position: usize,
 }
 
@@ -213,12 +236,12 @@ impl Canvas {
     }
 
     fn end_line(&mut self) {
-        self.lines.push(self.line.drain(..).collect());
+        self.lines.push(TitleLine { text: self.line.drain(..).collect(), parts: std::mem::take(&mut self.parts) });
         self.position = 0;
     }
 }
 
-fn render_items(items: &[Item], values: &TitleValues) -> Vec<String> {
+fn render_items(items: &[Item], values: &TitleValues) -> Vec<TitleLine> {
     #[derive(Clone, Copy, PartialEq)]
     enum Align {
         None,
@@ -231,11 +254,18 @@ fn render_items(items: &[Item], values: &TitleValues) -> Vec<String> {
     let (mut align, mut pending) = (Align::None, String::new());
     let place = |canvas: &mut Canvas, align: Align, pending: &mut String| {
         let free = values.line_size.saturating_sub(pending.chars().count());
-        match align {
-            Align::None => {}
-            Align::Center => canvas.position = free / 2,
-            Align::Right => canvas.position = free,
-        }
+        let part = match align {
+            Align::None => 0,
+            Align::Center => {
+                canvas.position = free.div_ceil(2);
+                1
+            }
+            Align::Right => {
+                canvas.position = free;
+                2
+            }
+        };
+        canvas.parts[part] += pending;
         canvas.write(&std::mem::take(pending));
     };
     for item in items {

@@ -22,6 +22,8 @@ const RULE: &str = "----------------------------------------------------------";
 
 /// Values of the statistics before a statement.
 pub struct Snapshot {
+    /// The values after the statement.
+    after: Option<Vec<i64>>,
     before: Vec<i64>,
     /// Rows that the statement processed.
     pub rows: u64,
@@ -89,19 +91,45 @@ impl SqlPlus {
     /// Reads the statistics before a statement.
     pub fn start_statistics(&mut self) -> Outcome<Option<Snapshot>> {
         let Some((observer, id)) = &self.tracer else { return Ok(None) };
-        Ok(Some(Snapshot { before: read_statistics(observer, *id)?, rows: 0 }))
+        Ok(Some(Snapshot { before: read_statistics(observer, *id)?, rows: 0, after: None }))
+    }
+
+    /// Reads the statistics after a statement, before anything else can change them.
+    pub fn end_statistics(&self, snapshot: &mut Snapshot, rows: u64) -> Outcome {
+        snapshot.rows = rows;
+        if let Some((observer, id)) = &self.tracer {
+            snapshot.after = Some(read_statistics(observer, *id)?);
+        }
+        Ok(())
     }
 
     /// Prints how the statistics changed.
     pub fn show_statistics(&mut self, snapshot: Snapshot) -> Outcome {
-        let Some((observer, id)) = &self.tracer else { return Ok(()) };
-        let after = read_statistics(observer, *id)?;
-        self.out.message(&format!("\nStatistics\n{RULE}"));
-        for ((name, before), after) in STATISTICS.iter().zip(snapshot.before).zip(after) {
-            self.out.message(&format!("{:11}  {name}", after - before));
+        let Some(after) = snapshot.after else { return Ok(()) };
+        let changes: Vec<(i64, &str)> =
+            STATISTICS.iter().zip(snapshot.before).zip(after).map(|((name, before), after)| (after - before, *name)).collect();
+        self.heading("Statistics");
+        if self.out.has_tables() {
+            self.out.markup("<br>");
+            self.out.statistics_table(&changes);
+            self.out.message(&format!("{:11}  rows processed", snapshot.rows));
+            self.out.markup("<p>\n");
+            return Ok(());
+        }
+        for (change, name) in changes {
+            self.out.message(&format!("{change:11}  {name}"));
         }
         self.out.message(&format!("{:11}  rows processed\n", snapshot.rows));
         Ok(())
+    }
+
+    fn heading(&mut self, text: &str) {
+        self.out.blank_lines(1);
+        if self.out.is_html() {
+            self.out.markup("<p>");
+        }
+        self.out.message(text);
+        self.out.message(RULE);
     }
 
     /// Prints the execution plan of a statement.
@@ -116,20 +144,19 @@ impl SqlPlus {
         c.execute(&clear, &())?;
         c.execute(&format!("EXPLAIN PLAN SET STATEMENT_ID='{id}' FOR {sql}"), &())?;
         let modern = c.server_version()[0] >= 10;
-        self.out.message(&format!("\nExecution Plan\n{RULE}"));
+        self.heading("Execution Plan");
         if modern {
             let rows = self
                 .connected("SET AUTOTRACE")?
                 .connection
                 .query("SELECT PLAN_TABLE_OUTPUT FROM TABLE(DBMS_XPLAN.DISPLAY('PLAN_TABLE', :1))", &(id,))?;
-            for row in rows {
-                let line: Option<String> = row?.get(0)?;
-                self.out.message(line.unwrap_or_default().trim_end());
-            }
+            let lines: oraclient::Result<Vec<Option<String>>> = rows.map(|row| row?.get(0)).collect();
+            let lines: Vec<String> = lines?.into_iter().map(|l| l.unwrap_or_default().trim_end().to_string()).collect();
+            self.out.preformatted_with_tabs(&lines.join("\n"));
         } else {
             self.show_old_plan(&id)?;
         }
-        self.out.message("");
+        self.out.blank_lines(if self.out.is_html() { 2 } else { 1 });
         self.run_quietly(&clear)
     }
 

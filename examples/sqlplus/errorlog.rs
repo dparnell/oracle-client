@@ -13,6 +13,8 @@ const DEFAULT_TABLE: &str = "SPERRORLOG";
 pub struct ErrorLog {
     /// `OWNER.TABLE`
     table: String,
+    /// The name as it was given.
+    shown: String,
     identifier: String,
 }
 
@@ -44,6 +46,8 @@ impl SqlPlus {
                 return Err(sp2!(1510, "Invalid option {} for SET ERRORLOGGING ON", w.text).into());
             }
         }
+        let own = table == DEFAULT_TABLE;
+        let given = table.clone();
         let table = if table.contains('.') { table.to_uppercase() } else { format!("{user}.{}", table.to_uppercase()) };
         self.prepare_log(&table, table == format!("{user}.{DEFAULT_TABLE}"))?;
         if truncate {
@@ -51,7 +55,7 @@ impl SqlPlus {
                 .and_then(|()| self.commit_log())
                 .map_err(|_| sp2!(1517, "Unable to flush the error log table {table}"))?;
         }
-        self.error_log = Some(ErrorLog { table, identifier });
+        self.error_log = Some(ErrorLog { shown: if own { table.clone() } else { given }, table, identifier });
         Ok(())
     }
 
@@ -85,8 +89,8 @@ impl SqlPlus {
     pub fn show_error_logging(&self) -> String {
         match &self.error_log {
             None => "errorlogging is OFF".into(),
-            Some(l) if l.identifier.is_empty() => format!("errorlogging is ON TABLE {}", l.table),
-            Some(l) => format!("errorlogging is ON TABLE {} IDENTIFIER {}", l.table, l.identifier),
+            Some(l) if l.identifier.is_empty() => format!("errorlogging is ON TABLE {}", l.shown),
+            Some(l) => format!("errorlogging is ON TABLE {} IDENTIFIER {}", l.shown, l.identifier),
         }
     }
 
@@ -94,29 +98,53 @@ impl SqlPlus {
     pub fn log_failure(&mut self, failure: &Failure) {
         let (Some(log), Some(session)) = (&self.error_log, &self.session) else { return };
         let (message, statement) = match failure {
-            Failure::Command(m) => (m.to_string(), String::new()),
-            Failure::Usage(text) => (text.clone(), String::new()),
-            Failure::Database { error, sql } => (error.to_string(), sql.clone()),
-            Failure::Reported(error) => (error.to_string(), String::new()),
-            Failure::System { message, .. } => (message.to_string(), String::new()),
+            Failure::Command(m) => (m.to_string(), &self.command),
+            Failure::Usage(text) => (text.trim().to_string(), &self.command),
+            Failure::Database { error, sql } => (error.to_string(), sql),
+            Failure::Reported(error) => (error.to_string(), &self.command),
+            Failure::System { message, .. } => (message.to_string(), &self.command),
         };
-        let bind = |name: &str, text: String| {
-            (name.to_string(), Bind::typed(if text.is_empty() { Value::Null } else { Value::Text(text) }, SqlType::Varchar))
-        };
-        let parameters = Named(vec![
-            bind("AFIELG_USER", session.user.clone()),
-            bind("AFIELG_SCRT", self.input.script_name().unwrap_or_default().to_string()),
-            bind("AFIELG_IDEN", log.identifier.clone()),
-            bind("AFIELG_ERROR", message),
-            bind("AFIELG_STMT", statement.trim_end().to_string()),
-        ]);
         let sql = format!(
             "INSERT INTO {} VALUES(:AFIELG_USER, sysdate, :AFIELG_SCRT, :AFIELG_IDEN, :AFIELG_ERROR, :AFIELG_STMT)",
             log.table
         );
-        if session.connection.execute(&sql, &parameters).is_err() {
+        let bind = |name: &str, text: String| {
+            (name.to_string(), Bind::typed(if text.is_empty() { Value::Null } else { Value::Text(text) }, SqlType::Varchar))
+        };
+        let insert = |message: String, statement: &str| {
+            let parameters = Named(vec![
+                bind("AFIELG_USER", session.user.clone()),
+                bind("AFIELG_SCRT", self.input.script_name().unwrap_or_default().to_string()),
+                bind("AFIELG_IDEN", log.identifier.clone()),
+                bind("AFIELG_ERROR", message),
+                bind("AFIELG_STMT", statement.to_string()),
+            ]);
+            session.connection.execute(&sql, &parameters)
+        };
+        let failed = entries(&message).into_iter().enumerate().any(|(i, message)| {
+            let statement = if i == 0 { statement.trim_end() } else { "as above" };
+            insert(message, statement).is_err()
+        });
+        if failed {
             let text = sp2!(1519, "Unable to write to the error log table {}", log.table).to_string();
             self.out.message(&text);
         }
+    }
+}
+
+/// The texts to record for a message. Each line has an entry, which also has the lines after it.
+fn entries(message: &str) -> Vec<String> {
+    let lines: Vec<&str> = message.trim_end().split('\n').collect();
+    (0..lines.len()).map(|i| lines[i..].join("\n").replacen('\n', " ", 1)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_line_of_a_message_has_an_entry() {
+        assert_eq!(entries("ORA-1"), ["ORA-1"]);
+        assert_eq!(entries("a\nb\nc\n"), ["a b\nc", "b c", "c"]);
     }
 }

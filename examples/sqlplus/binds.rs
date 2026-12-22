@@ -239,7 +239,7 @@ impl SqlPlus {
         let rows = self.connected("PRINT")?.connection.query(&sql, &parameters)?;
         self.show_rows(rows, false)?;
         self.page.count(1);
-        self.out.message("");
+        self.out.blank_lines(1);
         Ok(())
     }
 

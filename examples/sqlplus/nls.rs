@@ -12,6 +12,9 @@ pub struct Nls {
     parameters: HashMap<String, String>,
 }
 
+/// Name of the type of XML values.
+pub const XML: &str = "XMLTYPE";
+
 const DEFAULT_DATE: &str = "DD-MON-RR";
 
 impl Nls {
@@ -123,6 +126,7 @@ impl SqlPlus {
             Value::Null => String::new(),
             Value::Text(t) => match c.ty {
                 SqlType::Long => t.chars().take(long as usize).collect(),
+                _ if c.type_name == XML => self.indent_xml(t.clone()).chars().take(long as usize).collect(),
                 _ => t.clone(),
             },
             Value::Bytes(b) => match c.ty {
@@ -149,6 +153,9 @@ impl SqlPlus {
                 let (directory, file) = lob.file_name()?;
                 format!("bfilename('{directory}', '{file}')")
             }
+            Value::Lob(lob) if c.type_name == XML => {
+                self.indent_xml(lob.read_text(0, lob.len()?)?).chars().take(long as usize).collect()
+            }
             Value::Lob(lob) if lob.is_text() => lob.read_text(offset.saturating_sub(1), long)?,
             Value::Lob(lob) => hex(&lob.read(offset.saturating_sub(1), long)?),
             Value::Object(o) => self.object_text(o, c)?,
@@ -166,18 +173,6 @@ impl SqlPlus {
     /// `TYPE(value, ...)`
     fn object_text(&mut self, o: &Object, c: &Column) -> Outcome<String> {
         let ty = o.object_type().clone();
-        if ty.name == "XMLTYPE" {
-            let long = self.settings.long as usize;
-            return Ok(o
-                .values()
-                .first()
-                .map(|v| self.value_text(v, c, long))
-                .transpose()?
-                .unwrap_or_default()
-                .chars()
-                .take(long)
-                .collect());
-        }
         let mut parts = Vec::with_capacity(o.values().len());
         let attributes = if let TypeKind::Object(a) = &ty.kind { a.as_slice() } else { &[] };
         for (i, v) in o.values().iter().enumerate() {
@@ -185,6 +180,15 @@ impl SqlPlus {
             parts.push(self.element_text(v, c, attribute.as_deref())?);
         }
         Ok(format!("{}({})", ty.name, parts.join(", ")))
+    }
+
+    /// Puts nested XML elements on lines of their own, which the server can do since 11.1. Fragments stay as they are.
+    fn indent_xml(&self, text: String) -> String {
+        const SQL: &str = "select xmlserialize(document xmltype(:1) as clob indent size = 2) from dual";
+        let nested = text.matches('<').count() > 2;
+        let session = self.session.as_ref().filter(|s| nested && s.connection.server_version() >= [11, 0, 0, 0, 0]);
+        let indented = session.and_then(|s| s.connection.query_row(SQL, &(text.as_str(),)).ok()).flatten();
+        indented.and_then(|row| row.get(0).ok()).map_or(text, |t: String| t.trim_end().to_string() + "\n")
     }
 
     /// An attribute or element, in the format of its `ATTRIBUTE` definition.
@@ -218,6 +222,7 @@ impl SqlPlus {
         };
         for line in lines {
             self.out.line(&line);
+            self.out.end_command();
         }
     }
 

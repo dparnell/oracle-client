@@ -378,6 +378,10 @@ impl<'a> Reader<'a> {
             TypeKind::XmlType => {
                 self.u8()?;
                 let f = self.u32()?;
+                // Fragments, such as the items of an XQuery sequence, have four more bytes.
+                if f & 0x10_0000 != 0 {
+                    self.take(4)?;
+                }
                 if f & 4 != 0 {
                     vec![Value::Text(crate::ttc::charset::decode_text(self.b, self.charsets.0))]
                 } else if f & 1 != 0 {
@@ -569,6 +573,11 @@ mod tests {
         let x = ty("XMLTYPE", TypeKind::XmlType);
         let o = x.with_values(vec!["<a/>".into()]).unwrap();
         assert_eq!(round(&o), o);
+        // A fragment has a flag for four more bytes before the text.
+        let img = o.image((873, 2000, None)).unwrap();
+        let at = img.windows(4).position(|w| w == [0, 0, 0, 4]).unwrap();
+        let fragment = [&img[..at], &[0, 0x10, 0, 4, 0, 0, 0, 0], &img[at + 4..]].concat();
+        assert_eq!(Object::from_image(None, &x, &fragment, (873, 2000, None)).unwrap(), o);
         let t = ty("P", attrs(&[("X", SqlType::Number), ("N", SqlType::Varchar)]));
         let img = t.with_values(vec![1.into(), "abc".into()]).unwrap().image((873, 2000, None)).unwrap();
         for n in 0..img.len() {

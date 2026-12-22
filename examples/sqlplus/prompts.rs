@@ -201,10 +201,8 @@ impl SqlPlus {
         if lines.is_empty() {
             return Err(sp2!(172, "No HELP matching this topic was found.").into());
         }
-        for line in lines {
-            self.out.message_with_blanks(line.unwrap_or_default().trim_end());
-        }
-        self.out.message("");
+        let lines: Vec<String> = lines.into_iter().map(|l| l.unwrap_or_default().trim_end().to_string()).collect();
+        self.out.preformatted(&(lines.join("\n") + "\n"));
         Ok(())
     }
 

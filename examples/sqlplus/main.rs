@@ -36,6 +36,7 @@ mod files;
 mod format;
 #[cfg(test)]
 mod golden;
+mod html;
 mod input;
 mod interrupt;
 mod lexer;
