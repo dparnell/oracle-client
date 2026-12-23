@@ -3,11 +3,10 @@ use super::{in_range, number, on_off, string, string_expected, switch, unknown, 
 use crate::app::SqlPlus;
 use crate::lexer::{lookup, Keyword, Words};
 use crate::message::{sp2, Failure, Outcome};
-use crate::output::Output;
 use std::fmt;
 
 /// Fails with "missing set option" and the syntax, if there is one.
-fn missing(name: &str, usage: &str) -> Failure {
+pub(super) fn missing(name: &str, usage: &str) -> Failure {
     let message = sp2!(281, "{name} missing set option");
     if usage.is_empty() {
         message.into()
@@ -273,29 +272,111 @@ pub(super) fn store_escchar(s: &Settings) -> String {
     s.escape_filename.map_or("set escchar OFF".into(), |c| format!("set escchar \"{c}\""))
 }
 
+const SQL_ID: Keyword = Keyword("sql_id", 0);
+
+/// What is said about executed statements.
+#[derive(Debug, Clone, Copy)]
+pub struct Feedback {
+    /// Least number of rows that are reported; zero for none.
+    pub least: u32,
+    /// Shows the number of rows instead of the rows.
+    pub only: bool,
+    /// Shows how the server identifies the statement.
+    pub sql_id: bool,
+}
+
 pub(super) fn set_feedback(app: &mut SqlPlus, words: &mut Words) -> Outcome {
-    app.settings.feedback = if words.accept(ON) {
+    let only = words.accept(Keyword("only", 0));
+    let least = if only || words.accept(ON) {
         1
     } else if words.accept(OFF) {
         0
+    } else if words.peek().is_some_and(|w| w.is(SQL_ID)) {
+        return Err(Failure::with_usage(sp2!(306, "Invalid option."), "Usage: SET FEEDBACK {n | ON | OFF | ONLY} [SQL_ID]"));
     } else {
         number("feedback", words, &(0..=50000))?
     };
+    let sql_id = words.accept(SQL_ID);
+    app.settings.feedback = Feedback { least, only, sql_id };
+    if !sql_id {
+        app.defines.remove(crate::feedback::SQL_ID);
+    }
     Ok(())
 }
 
 pub(super) fn show_feedback(app: &mut SqlPlus) -> Outcome<String> {
-    Ok(match app.settings.feedback {
+    let Feedback { least, only, sql_id } = app.settings.feedback;
+    let text = match least {
+        _ if only => "feedback ONLY".into(),
         0 => "feedback OFF".into(),
         n => format!("FEEDBACK ON for {n} or more rows"),
-    })
+    };
+    Ok(text + if sql_id { " SQL_ID ON" } else { "" })
 }
 
 pub(super) fn store_feedback(s: &Settings) -> String {
-    match s.feedback {
+    let Feedback { least, only, sql_id } = s.feedback;
+    let text = match least {
+        _ if only => "set feedback ONLY".into(),
         0 => "set feedback OFF".into(),
         n => format!("set feedback {n}"),
+    };
+    text + if sql_id { " SQL_ID" } else { "" }
+}
+
+pub(super) fn set_history(app: &mut SqlPlus, words: &mut Words) -> Outcome {
+    const DEFAULT: u32 = 100;
+    let size = if words.accept(ON) {
+        DEFAULT
+    } else if words.accept(OFF) {
+        0
+    } else if words.is_empty() {
+        return Ok(());
+    } else {
+        number("history", words, &(0..=100_000))?
+    };
+    app.history.resize(size as usize);
+    Ok(())
+}
+
+pub(super) fn show_history(app: &mut SqlPlus) -> Outcome<String> {
+    Ok(match app.history.size() {
+        0 => "history is OFF".into(),
+        n => format!("history is ON and set to \"{n}\""),
+    })
+}
+
+pub(super) fn set_rowlimit(app: &mut SqlPlus, words: &mut Words) -> Outcome {
+    const USAGE: &str = "Usage: SET ROWLIMIT {n | OFF}";
+    app.settings.row_limit = match words.peek() {
+        None => return Err(missing("rowlimit", USAGE)),
+        Some(w) if w.is(OFF) => {
+            words.next()?;
+            None
+        }
+        Some(w) if w.text.parse::<i32>().is_err() => {
+            return Err(Failure::with_usage(sp2!(306, "Invalid option."), USAGE));
+        }
+        Some(_) => Some(number("rowlimit", words, &(1..=2_000_000_000))?),
+    };
+    Ok(())
+}
+
+pub(super) fn show_rowlimit(app: &mut SqlPlus) -> Outcome<String> {
+    Ok(app.settings.row_limit.map_or("rowlimit OFF".into(), |n| format!("rowlimit {n}")))
+}
+
+pub(super) fn store_rowlimit(s: &Settings) -> String {
+    s.row_limit.map_or("set rowlimit OFF".into(), |n| format!("set rowlimit {n}"))
+}
+
+pub(super) fn set_statementcache(app: &mut SqlPlus, words: &mut Words) -> Outcome {
+    let size = number("statementcache", words, &(0..=32767))?;
+    app.settings.statement_cache = size;
+    if let Some(s) = &app.session {
+        s.connection.set_statement_cache(size as usize);
     }
+    Ok(())
 }
 
 /// Level of the SQL standard that statements are checked against.
@@ -666,164 +747,6 @@ pub(super) fn store_describe(s: &Settings) -> String {
     format!("set describe {}", s.describe)
 }
 
-// ---- MARKUP -----------------------------------------------------------------------------------------------------
-
-/// Output as HTML.
-#[derive(Debug, Clone)]
-pub struct Markup {
-    pub html: bool,
-    pub head: String,
-    pub body: String,
-    pub table: String,
-    pub spool: bool,
-    pub entity_map: bool,
-    pub preformat: bool,
-}
-
-/// The style sheet of the original. The hyphen and line break within a rule are part of it.
-const HEAD: &str = concat!(
-    "<style type='text/css'> body {font:10pt Arial,Helvetica,sans-serif; color:black; background:White;} ",
-    "p {font:10pt Arial,Helvetica,sans-serif; color:black; background:White;} ",
-    "table,tr,td {font:10pt Arial,Helvetica,sans-serif; color:Black; background:#f7f7e7; padding:0px 0px 0px 0px; margin:0px 0px 0px 0px;} ",
-    "th {font:bold 10pt Arial,Helvetica,sans-serif; color:#336699; background:#cccc99; padding:0px 0px 0px 0px;} ",
-    "h1 {font:16pt Arial,Helvetica,Geneva,sans-serif; color:#336699; background-color:White; border-bottom:1px solid #cccc99; ",
-    "margin-top:0pt; margin-bottom:0pt; padding:0px 0px 0px 0px;-\n} ",
-    "h2 {font:bold 10pt Arial,Helvetica,Geneva,sans-serif; color:#336699; background-color:White; margin-top:4pt; margin-bottom:0pt;} ",
-    "a {font:9pt Arial,Helvetica,sans-serif; color:#663300; background:#ffffff; margin-top:0pt; margin-bottom:0pt; vertical-align:top;}",
-    "</style><title>SQL*Plus Report</title>"
-);
-
-impl Default for Markup {
-    fn default() -> Markup {
-        Markup {
-            html: false,
-            head: HEAD.into(),
-            body: String::new(),
-            table: "border='1' width='90%' align='center' summary='Script output'".into(),
-            spool: false,
-            entity_map: true,
-            preformat: false,
-        }
-    }
-}
-
-impl Markup {
-    /// Reads the options of `SET MARKUP` and of the command line's `-MARKUP`.
-    ///
-    /// Mistakes among the options are printed at once; the failure returned then has no text.
-    pub fn parse(&mut self, words: &mut Words, usage: &str, out: &mut Output) -> Outcome {
-        if words.is_empty() {
-            return Err(missing("markup", usage));
-        }
-        if !words.accept(Keyword("html", 0)) {
-            let w = words.next()?.map(|w| w.text).unwrap_or_default();
-            return Err(if w.eq_ignore_ascii_case("xml") { Failure::Usage(usage.into()) } else { unknown(&w) });
-        }
-        if words.is_empty() {
-            return Err(missing("html", usage));
-        }
-        let Err(failure) = self.parse_html(words, usage) else { return Ok(()) };
-        // Messages, but not the usage note, still look as the options before the mistake say.
-        out.adopt_markup(self);
-        *self = Markup::cleared();
-        let result = match failure {
-            Failure::Command(message) => {
-                out.mistake(&message);
-                // A string without its closing quote is then taken for an option.
-                if words.clone().next_text().is_err() {
-                    let word = words.next()?.map(|w| w.text).unwrap_or_default();
-                    out.mistake(&sp2!(158, "unknown SET option \"{word}\""));
-                }
-                Err(Failure::Usage(String::new()))
-            }
-            usage => Err(usage),
-        };
-        out.adopt_markup(self);
-        result
-    }
-
-    /// What is left after a mistake.
-    fn cleared() -> Markup {
-        Markup {
-            html: false,
-            head: String::new(),
-            body: String::new(),
-            table: String::new(),
-            spool: false,
-            entity_map: false,
-            preformat: false,
-        }
-    }
-
-    fn parse_html(&mut self, words: &mut Words, usage: &str) -> Outcome {
-        let text = |words: &mut Words| if words.is_empty() { Err(Failure::Usage(usage.into())) } else { string(words, 2000) };
-        let switch = |words: &mut Words| switch("", words).map_err(|_| Failure::Usage(usage.into()));
-        if words.accept(ON) {
-            self.html = true;
-        } else if words.accept(OFF) {
-            self.html = false;
-        }
-        while !words.is_empty() {
-            if words.accept(Keyword("head", 4)) {
-                self.head = text(words)?;
-            } else if words.accept(Keyword("body", 4)) {
-                self.body = text(words)?;
-            } else if words.accept(Keyword("table", 3)) {
-                self.table = text(words)?;
-            } else if words.accept(Keyword("entmap", 4)) {
-                self.entity_map = switch(words)?;
-            } else if words.accept(Keyword("spool", 3)) {
-                self.spool = switch(words)?;
-            } else if words.accept(Keyword("preformat", 3)) {
-                self.preformat = switch(words)?;
-            } else if [ON, OFF, Keyword("html", 0)].into_iter().any(|k| words.accept(k)) {
-                // These have their place at the beginning.
-                return Err(Failure::Usage(usage.into()));
-            } else {
-                return Err(unknown(&words.next()?.map(|w| w.text).unwrap_or_default()));
-            }
-        }
-        Ok(())
-    }
-
-    fn show(&self, preformat: &str) -> String {
-        format!(
-            "markup HTML {} HEAD \"{}\" BODY \"{}\" TABLE \"{}\" SPOOL {} ENTMAP {} {preformat} {}",
-            on_off(self.html),
-            self.head,
-            self.body,
-            self.table,
-            on_off(self.spool),
-            on_off(self.entity_map),
-            on_off(self.preformat)
-        )
-    }
-}
-
-pub(super) fn set_markup(app: &mut SqlPlus, words: &mut Words) -> Outcome {
-    const USAGE: &str = "Usage: SET MARKUP HTML [ON|OFF] [HEAD text] [BODY text]\n [TABLE text] [ENTMAP {ON|OFF}] [SPOOL {ON|OFF}] [PRE[FORMAT] {ON|OFF}]";
-    app.settings.markup.parse(words, USAGE, &mut app.out)
-}
-
-/// Some options report a string without its closing quote and leave it to be taken for the next option.
-fn retry_as_option(app: &mut SqlPlus, words: &Words, result: Outcome) -> Outcome {
-    match result {
-        Err(failure) if words.clone().next_text().is_err() => {
-            app.report(failure);
-            Ok(())
-        }
-        _ => result,
-    }
-}
-
-pub(super) fn show_markup(app: &mut SqlPlus) -> Outcome<String> {
-    Ok(app.settings.markup.show("PREFORMAT"))
-}
-
-pub(super) fn store_markup(s: &Settings) -> String {
-    format!("set {}", s.markup.show("PRE"))
-}
-
 // ---- SECUREDCOL -------------------------------------------------------------------------------------------------
 
 /// What is shown instead of columns protected by Real Application Security.
@@ -944,6 +867,17 @@ pub(super) fn set_serveroutput(app: &mut SqlPlus, words: &mut Words) -> Outcome 
 }
 
 // ---- XQUERY -----------------------------------------------------------------------------------------------------
+
+/// Some options report a string without its closing quote and leave it to be taken for the next option.
+fn retry_as_option(app: &mut SqlPlus, words: &Words, result: Outcome) -> Outcome {
+    match result {
+        Err(failure) if words.clone().next_text().is_err() => {
+            app.report(failure);
+            Ok(())
+        }
+        _ => result,
+    }
+}
 
 /// Static context of the `XQUERY` command.
 #[derive(Debug, Clone)]

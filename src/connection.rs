@@ -15,7 +15,7 @@ use crate::types::value::{Charsets, SqlType, Value};
 use crate::Column;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
@@ -292,6 +292,8 @@ struct Inner {
     garbage: Mutex<Garbage>,
     /// Least recently used first.
     cache: Mutex<Vec<(String, Parsing)>>,
+    /// How many cursors `cache` may hold.
+    cache_size: AtomicUsize,
     types: Mutex<HashMap<String, Arc<ObjectType>>>,
     /// Context of the active global transaction branch.
     xa: Mutex<Vec<u8>>,
@@ -369,6 +371,7 @@ impl Connection {
             ncharset: core.caps.ncharset,
             charset: core.caps.charset,
             core: Mutex::new(core),
+            cache_size: AtomicUsize::new(config.statement_cache),
             config,
             description,
             zone: OnceLock::new(),
@@ -519,16 +522,27 @@ impl Connection {
         if p.id == 0 || p.epoch != self.epoch() {
             return;
         }
-        if !cacheable || self.0.config.statement_cache == 0 {
+        let size = self.0.cache_size.load(Ordering::Acquire);
+        if !cacheable || size == 0 {
             return self.discard_cursor(p.id, p.epoch);
         }
+        self.0.cache.lock().unwrap().push((sql.to_string(), p));
+        self.shrink_cache(size);
+    }
+    /// Closes the least recently used cursors beyond a number.
+    fn shrink_cache(&self, size: usize) {
         let mut c = self.0.cache.lock().unwrap();
-        c.push((sql.to_string(), p));
-        if c.len() > self.0.config.statement_cache {
-            let old = c.remove(0);
-            drop(c);
-            self.discard_cursor(old.1.id, old.1.epoch);
+        let surplus = c.len().saturating_sub(size);
+        let old: Vec<_> = c.drain(..surplus).collect();
+        drop(c);
+        for (_, p) in old {
+            self.discard_cursor(p.id, p.epoch);
         }
+    }
+    /// Changes how many statements keep their cursors for the next execution, at first `Config::statement_cache`.
+    pub fn set_statement_cache(&self, size: usize) {
+        self.0.cache_size.store(size, Ordering::Release);
+        self.shrink_cache(size);
     }
 
     // ----- statements

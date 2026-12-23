@@ -7,7 +7,8 @@ use crate::html::table_tag;
 use crate::message::Outcome;
 use crate::nls::XML;
 use crate::output::escape_html;
-use crate::settings::{RecordSeparator, Settings};
+use crate::settings::{Csv, RecordSeparator, Settings};
+use crate::substitution;
 use crate::titles::{PagedTitle, Place, TitleLine, TitleValue, TitleValues};
 use oraclient::{Column, Number, SqlType, TypeKind, Value};
 
@@ -61,6 +62,8 @@ pub struct Layout {
     starts_line: bool,
     ends_line: bool,
     entity_map: Option<bool>,
+    /// `COLUMN` gives a format.
+    formatted: bool,
 }
 
 /// Width of a column without `FORMAT`, or `None` for numbers.
@@ -92,6 +95,7 @@ impl Layout {
             None => vec![heading],
         };
         let format = spec.and_then(ColumnSpec::format_model);
+        let formatted = format.is_some();
         let line = s.line_size as usize;
         let numeric = default_width(c, s, date_width).is_none();
         let (width, model) = match (default_width(c, s, date_width), format) {
@@ -123,6 +127,7 @@ impl Layout {
             starts_line: spec.is_some_and(|c| c.fold_before || c.new_line),
             ends_line: spec.is_some_and(|c| c.fold_after),
             entity_map: spec.and_then(|c| c.entity_map),
+            formatted,
         }
     }
 
@@ -155,6 +160,34 @@ impl Layout {
         match f.value {
             Value::Null if self.numeric => vec![format!("{:<1$}", f.text, self.width)],
             _ => self.cell(&f.text),
+        }
+    }
+
+    /// A value as `NEW_VALUE` stores it: numbers keep their type and do not get the format of the column.
+    fn variable(&self, app: &SqlPlus, f: &Field) -> substitution::Value {
+        let kind = match f.value {
+            Value::Null => return substitution::Value::Text(String::new()),
+            Value::Number(_) => substitution::Value::Number,
+            Value::Float(_) => substitution::Value::BinaryFloat,
+            Value::Double(_) => substitution::Value::BinaryDouble,
+            _ => return substitution::Value::Text(f.text.clone()),
+        };
+        kind(format!("{:>1$}", app.number_text(&f.value, self.number_width), self.number_width))
+    }
+
+    /// The heading as a value of CSV: its first line, cut to a width that was asked for.
+    fn csv_heading(&self, csv: &Csv) -> String {
+        let line = self.heading.first().map_or("", String::as_str);
+        let width = if self.formatted && !self.numeric { self.width } else { usize::MAX };
+        csv.text(&line.chars().take(width).collect::<String>())
+    }
+
+    /// A value of CSV. Plain numbers and empty values are not quoted.
+    fn csv_value(&self, csv: &Csv, f: &Field) -> String {
+        match f.text.as_str() {
+            "" => String::new(),
+            text if self.numeric && self.model.is_none() => text.to_string(),
+            text => csv.text(if self.numeric { text.trim_start() } else { text }),
         }
     }
 
@@ -261,7 +294,7 @@ impl Report {
     pub fn new(app: &mut SqlPlus, columns: &[Column], hidden: bool) -> Report {
         let date_width = app.date_width();
         let mut layouts: Vec<Layout> = columns.iter().map(|c| Layout::new(app, c, date_width)).collect();
-        let lines = if app.settings.wrap {
+        let lines = if app.settings.wrap || app.settings.markup.csv.on {
             arrange(&layouts, &app.settings)
         } else {
             let (lines, messages) = truncate(&mut layouts, &app.settings);
@@ -298,7 +331,12 @@ impl Report {
         for (i, (value, layout)) in values.into_iter().zip(&self.layouts).enumerate() {
             fields.push(Field { text: self::text(app, &value, i, layout)?, value });
         }
-        if self.hidden {
+        if self.hidden || app.settings.markup.csv.on {
+            self.set_variables(app, &fields);
+            if !self.hidden {
+                self.csv_row(app, &fields);
+            }
+            self.previous = fields;
             return Ok(());
         }
         let changed = if self.rows == 1 { None } else { self.first_change(&fields) };
@@ -354,6 +392,19 @@ impl Report {
         Ok(())
     }
 
+    /// Prints a row as CSV, the first one after the headings. There are no pages, titles or breaks.
+    fn csv_row(&self, app: &mut SqlPlus, fields: &[Field]) {
+        let csv = app.settings.markup.csv;
+        let shown = || self.layouts.iter().zip(fields).filter(|(layout, _)| layout.print);
+        if self.rows == 1 && app.settings.heading {
+            let headings: Vec<String> = shown().map(|(layout, _)| layout.csv_heading(&csv)).collect();
+            app.out.blank_lines(1);
+            app.out.markup(&csv.row(&headings));
+        }
+        let values: Vec<String> = shown().map(|(layout, f)| layout.csv_value(&csv, f)).collect();
+        app.out.markup(&csv.row(&values));
+    }
+
     /// Makes room for something else between rows.
     pub fn interrupt(&mut self, app: &mut SqlPlus) {
         self.end_html_table(app);
@@ -361,7 +412,8 @@ impl Report {
 
     /// Ends the report after the last row.
     pub fn finish(&mut self, app: &mut SqlPlus) -> Outcome {
-        if self.rows == 0 || self.hidden {
+        if self.rows == 0 || self.hidden || app.settings.markup.csv.on {
+            self.set_old_variables(app);
             return Ok(());
         }
         self.end_groups(app, 0, true)?;
@@ -382,6 +434,7 @@ impl Report {
         if app.out.is_html() && !app.out.has_tables() {
             app.out.markup("</pre>");
         }
+        self.set_old_variables(app);
         Ok(())
     }
 
@@ -776,18 +829,22 @@ impl Report {
         }
     }
 
-    /// Stores values in the variables named with `NEW_VALUE` and `OLD_VALUE`.
+    /// Stores a row in the variables named with `NEW_VALUE`, and the one before in those named with `OLD_VALUE`.
     fn set_variables(&self, app: &mut SqlPlus, fields: &[Field]) {
         for (i, layout) in self.layouts.iter().enumerate() {
-            let mut set = |variable: &Option<String>, f: &Field| {
-                if let Some(name) = variable {
-                    let text = if layout.numeric { format!("{:>1$}", f.text, layout.width) } else { f.text.clone() };
-                    app.defines.set_text(name, if matches!(f.value, Value::Null) { String::new() } else { text });
-                }
-            };
-            set(&layout.new_value, &fields[i]);
-            if let Some(previous) = self.previous.get(i) {
-                set(&layout.old_value, previous);
+            if let Some(name) = &layout.new_value {
+                let value = layout.variable(app, &fields[i]);
+                app.defines.set(name, value);
+            }
+        }
+        self.set_old_variables(app);
+    }
+
+    fn set_old_variables(&self, app: &mut SqlPlus) {
+        for (layout, f) in self.layouts.iter().zip(&self.previous) {
+            if let Some(name) = &layout.old_value {
+                let value = layout.variable(app, f);
+                app.defines.set(name, value);
             }
         }
     }

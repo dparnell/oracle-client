@@ -39,8 +39,15 @@ pub struct Logon {
     pub external: bool,
 }
 
-const PRIVILEGES: &[(&str, Privilege)] =
-    &[("SYSDBA", Privilege::Sysdba), ("SYSOPER", Privilege::Sysoper), ("SYSASM", Privilege::Sysasm)];
+const PRIVILEGES: &[(&str, Privilege)] = &[
+    ("SYSDBA", Privilege::Sysdba),
+    ("SYSOPER", Privilege::Sysoper),
+    ("SYSASM", Privilege::Sysasm),
+    ("SYSBACKUP", Privilege::Sysbackup),
+    ("SYSDG", Privilege::Sysdg),
+    ("SYSKM", Privilege::Syskm),
+    ("SYSRAC", Privilege::Sysrac),
+];
 
 /// Position of the first of some characters outside of double quotes.
 fn position(text: &str, characters: &[char]) -> Option<usize> {
@@ -178,6 +185,7 @@ impl SqlPlus {
         config.edition = logon.edition.clone().or(config.edition);
         config.program = "SQL*Plus".into();
         config.fetch_size = self.settings.arraysize;
+        config.statement_cache = self.settings.statement_cache as usize;
         config.prelim = self.settings.preliminary;
         Ok(config)
     }
@@ -372,6 +380,7 @@ mod tests {
         assert_eq!((l.user.as_str(), l.password.as_deref(), l.identifier.as_deref()), ("\"a b\"", Some("p@/w"), Some("db")));
         assert!(Logon::parse("/").unwrap().external);
         assert_eq!(Logon::parse("me").unwrap().password, None);
+        assert_eq!(Logon::parse("a/b as SysBackup").unwrap().privilege, Some("SYSBACKUP"));
         for wrong in ["a/b/c", "a/b as foo", "a/b foo", "a as"] {
             assert!(Logon::parse(wrong).is_err(), "{wrong}");
         }

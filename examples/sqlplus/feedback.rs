@@ -2,6 +2,9 @@
 use crate::app::SqlPlus;
 use crate::message::{sp2, Outcome};
 
+/// Substitution variable with the identifier of the last statement.
+pub const SQL_ID: &str = "_SQL_ID";
+
 /// Words that may stand between the verb and the kind of object.
 const MODIFIERS: &[&str] = &[
     "or",
@@ -148,16 +151,32 @@ fn compiled_unit(sql: &str) -> Option<(String, String)> {
 impl SqlPlus {
     /// Reports the number of rows that a query returned.
     pub fn row_count(&mut self, rows: u64) {
-        if self.settings.feedback == 0 {
+        let least = self.settings.least_reported();
+        let plural = if rows == 1 { "" } else { "s" };
+        // There may have been more rows.
+        if self.settings.row_limit.map(u64::from) == Some(rows) {
+            self.page.count(3);
+            return self.out.notice(&format!("{rows} row{plural} selected. (rowlimit reached)"));
+        }
+        if least == 0 {
             return;
         }
-        self.page.count(if rows > 0 && rows < u64::from(self.settings.feedback) { 1 } else { 3 });
+        self.page.count(if rows > 0 && rows < least { 1 } else { 3 });
         if rows == 0 {
             self.out.message("\nno rows selected\n");
-        } else if rows < u64::from(self.settings.feedback) {
+        } else if rows < least {
             self.out.blank_lines(1);
         } else {
-            self.out.notice(&format!("{rows} row{} selected.", if rows == 1 { "" } else { "s" }));
+            self.out.notice(&format!("{rows} row{plural} selected."));
+        }
+    }
+
+    /// Shows how the server identifies the statement that was executed, for `SET FEEDBACK ... SQL_ID`. Servers before
+    /// 12.2 do not tell.
+    pub fn show_sql_id(&mut self, id: Option<String>) {
+        if let Some(id) = id.filter(|_| self.settings.feedback.sql_id) {
+            self.out.markup(&format!("SQL_ID: {id}"));
+            self.defines.set_text(SQL_ID, id);
         }
     }
 
@@ -175,7 +194,7 @@ impl SqlPlus {
             self.out.warning(&format!("Warning: {} {verb} with compilation errors.", shown.join(" ")));
             return;
         }
-        if self.settings.feedback > 0 {
+        if self.settings.feedback.least > 0 {
             if let Some(text) = sentence(sql, rows) {
                 self.page.count(3);
                 self.out.notice(&text);
@@ -231,7 +250,7 @@ impl SqlPlus {
             return Ok(());
         }
         self.out.put_text(&format!("Errors for {kind} {}:", full_name.to_uppercase()));
-        self.show_rows(connection.query(&sql, &parameters)?, false)?;
+        self.show_all_rows(connection.query(&sql, &parameters)?)?;
         self.out.end_command();
         Ok(())
     }

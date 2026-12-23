@@ -28,6 +28,7 @@ pub enum Command {
     Get,
     Header,
     Help,
+    History,
     Host,
     Input,
     List,
@@ -113,6 +114,7 @@ static COMMANDS: &[(Keyword, Command)] = &[
     (Keyword("help", 0), Help),
     (Keyword("newpage", 0), NewPage),
     (Keyword("runform", 0), RunForm),
+    (Keyword("history", 4), History),
 ];
 
 /// First words of SQL statements. They cannot be shortened.

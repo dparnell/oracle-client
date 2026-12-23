@@ -6,11 +6,14 @@ use crate::lexer::Words;
 use crate::message::{sp2, Failure, Message, Outcome};
 use crate::output::Output;
 use crate::session::Logon;
-use crate::settings::{compatibility_version, is_supported_version, Markup};
+use crate::settings::{compatibility_version, is_supported_version, Markup, MarkupUsage};
 use std::path::Path;
 
-const MARKUP_USAGE: &str = "Usage: [-M[ARKUP] \"HTML [ON|OFF] [HEAD text] [BODY text]\n  \
-     [TABLE text] [ENTMAP {ON|OFF}] [SPOOL {ON|OFF}] [PRE[FORMAT] {ON|OFF}]\"";
+const MARKUP_USAGE: MarkupUsage = MarkupUsage {
+    html: "Usage: [-M[ARKUP] \"HTML [ON|OFF] [HEAD text] [BODY text]\n  \
+     [TABLE text] [ENTMAP {ON|OFF}] [SPOOL {ON|OFF}] [PRE[FORMAT] {ON|OFF}]\"",
+    csv: "Usage: [-M[ARKUP] \"[HTML html_options|CSV csv_options]\n  See SQL*Plus User's Guide for detailed HTML and CSV options.\n\"",
+};
 
 /// Each line is a message, together with the next line if it ends with a backslash. `~` is an empty message, which is
 /// visible only in HTML.
@@ -123,7 +126,7 @@ fn read_markup(markup: &mut Markup, text: &str, out: &mut Output) -> Result<(), 
     if words.is_empty() {
         return Ok(());
     }
-    markup.parse(&mut words, MARKUP_USAGE, out).map_err(|failure| {
+    markup.parse(&mut words, &MARKUP_USAGE, out).map_err(|failure| {
         match failure {
             Failure::Command(m) => out.mistake(&Message { text: m.text.replace("unknown SET", "unknown -MARKUP"), ..m }),
             Failure::Usage(text) => text.lines().for_each(|line| out.message(line)),
@@ -167,7 +170,7 @@ impl SqlPlus {
         if let Some(v) = arguments.compatibility {
             self.settings.sqlplus_compatibility = v;
         }
-        let document = arguments.markup.is_some();
+        let document = arguments.markup.as_ref().is_some_and(|m| !m.csv.on);
         if let Some(markup) = arguments.markup.take() {
             self.settings.markup = markup;
             self.out.adopt(&self.settings);

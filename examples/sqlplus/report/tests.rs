@@ -67,6 +67,43 @@ fn plain() {
 }
 
 #[test]
+fn comma_separated_values() {
+    // Neither pages, titles nor breaks interrupt the rows.
+    check(
+        "set markup csv on\nset pagesize 3\nttitle left T\nbreak on deptno\ncolumn sal format 9,999\ncolumn ename heading 'a \"b\"'",
+        "
+\"DEPTNO\",\"a \"\"b\"\"\",\"SAL\"
+10,\"CLARK\",\"2,450\"
+10,\"KING\",\"5,000\"
+20,\"SMITH\",\"800\"
+20,\"FORD\",
+30,\"MARTIN\",\"1,250\"",
+    );
+    check(
+        "set markup csv on delimiter ; quote off\nset heading off\ncolumn deptno noprint",
+        "CLARK;2450\nKING;5000\nSMITH;800\nFORD;\nMARTIN;1250",
+    );
+}
+
+#[test]
+fn only_the_number_of_rows() {
+    let mut app = SqlPlus::for_tests();
+    app.execute_line("set feedback only".into());
+    app.execute_line("column sal new_value last".into());
+    let (columns, rows) = employees();
+    let output = app.captured(|app| {
+        let mut r = Report::new(app, &columns, app.settings.feedback.only);
+        for row in rows {
+            r.row(app, row).unwrap();
+        }
+        r.finish(app).unwrap();
+        app.row_count(r.rows());
+    });
+    assert_eq!(output, "\n5 rows selected.\n\n");
+    assert_eq!(app.defines.text("LAST"), "      1250");
+}
+
+#[test]
 fn breaks_and_computes() {
     check(
         "set pagesize 50\nbreak on deptno skip 1 on report\ncompute sum avg of sal on deptno\ncompute count label rows of sal on report",

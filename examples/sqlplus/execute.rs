@@ -83,8 +83,11 @@ impl SqlPlus {
         let trace = self.settings.autotrace;
         let session = self.session.as_ref().expect("the caller checked the connection");
         let mut prepared = session.connection.prepare(sql.trim_end_matches('\n'));
-        // Like the original: one row with the execution, and then at least two at a time.
-        prepared.prefetch(1).fetch_size(self.settings.arraysize.max(2));
+        // Like the original: usually one row with the execution, and then at least two at a time.
+        prepared
+            .prefetch(self.settings.row_prefetch)
+            .fetch_size(self.settings.arraysize.max(2))
+            .lob_prefetch(self.settings.lob_prefetch);
         let names = prepared.bind_names().to_vec();
         let kind = prepared.kind();
         let is_block = kind == Kind::PlSql;
@@ -127,6 +130,7 @@ impl SqlPlus {
                 self.refresh_nls();
             }
         }
+        self.show_sql_id(prepared.sql_id());
         if trace.explain && matches!(kind, Kind::Query | Kind::Dml) {
             self.show_plan(sql)?;
         }
@@ -136,17 +140,18 @@ impl SqlPlus {
         Ok(())
     }
 
-    /// Prints all rows of a result set. Returns their number.
+    /// Prints the rows of a result set, up to `SET ROWLIMIT`. Returns their number.
     pub fn show_rows(&mut self, rows: impl Into<Rows>, hidden: bool) -> Outcome<u64> {
         let mut rows: Rows = rows.into();
         let columns = rows.columns().to_vec();
-        let mut report = Report::new(self, &columns, hidden);
+        let mut report = Report::new(self, &columns, hidden || self.settings.feedback.only);
+        let limit = self.settings.row_limit.map_or(u64::MAX, u64::from);
         let batch_size = self.settings.arraysize.max(1) as usize;
         loop {
             // A batch is shown when it is complete. An error takes its other rows along.
             let mut batch = Vec::with_capacity(batch_size.min(1000));
             let mut failure = None;
-            while batch.len() < batch_size {
+            while batch.len() < batch_size && report.rows() + (batch.len() as u64) < limit {
                 match rows.next_row() {
                     Ok(Some(row)) => batch.push(row.into_values()),
                     Ok(None) => break,
@@ -171,7 +176,7 @@ impl SqlPlus {
             }
             let is_last = batch.len() < batch_size;
             for values in batch {
-                let is_cursor = |(_, v): &(usize, &Value)| matches!(v, Value::Cursor(_));
+                let is_cursor = |(_, v): &(usize, &Value)| matches!(v, Value::Cursor(_)) && !self.settings.feedback.only;
                 let cursors: Vec<(usize, Value)> =
                     values.iter().enumerate().filter(is_cursor).map(|(i, v)| (i + 1, v.clone())).collect();
                 report.row(self, values)?;

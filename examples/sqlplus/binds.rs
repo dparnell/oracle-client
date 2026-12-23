@@ -49,6 +49,8 @@ const TYPES: &[(&str, SqlType, Option<u32>)] = &[
 
 const USAGE: &str = "Usage: VAR[IABLE] [ <variable> [ NUMBER | CHAR | CHAR (n [CHAR|BYTE]) |\n                    VARCHAR2 (n [CHAR|BYTE]) | NCHAR | NCHAR (n) |\n                    NVARCHAR2 (n) | CLOB | NCLOB | BLOB | BFILE\n                    REFCURSOR | BINARY_FLOAT | BINARY_DOUBLE ] ]";
 
+const ASSIGNMENT_USAGE: &str = "Usage: VAR[IABLE] <variable> [type][= value]";
+
 struct Variable {
     name: String,
     declared: Declared,
@@ -61,6 +63,29 @@ struct Variable {
 impl Variable {
     fn show(&self) -> String {
         format!("variable   {}\ndatatype   {}", self.name, self.declared)
+    }
+
+    /// Reads a value that is assigned with `VARIABLE`.
+    fn parse(&self, text: &str) -> Outcome<Value> {
+        let invalid = || sp2!(425, "\"{text}\" is not a valid {}", self.declared.name);
+        let float = || text.trim().parse::<f64>().map_err(|_| invalid());
+        let is_text = matches!(self.ty, SqlType::Char | SqlType::Varchar | SqlType::NChar | SqlType::NVarchar);
+        Ok(match self.ty {
+            SqlType::Clob | SqlType::NClob | SqlType::Blob | SqlType::Bfile | SqlType::Cursor => {
+                return Err(sp2!(1658, "For Object data, define input variable as VARCHAR2.").into());
+            }
+            _ if text.is_empty() => Value::Null,
+            _ if is_text => {
+                let longest = self.declared.length.map_or(1, |(n, _)| n as usize);
+                if text.chars().count() > longest {
+                    return Err(sp2!(631, "String beginning \"{:.10}\" is too long", text).into());
+                }
+                Value::Text(text.to_string())
+            }
+            SqlType::BinaryFloat => Value::Float(float()? as f32),
+            SqlType::BinaryDouble => Value::Double(float()?),
+            _ => Value::Number(text.parse().map_err(|_| invalid())?),
+        })
     }
 
     /// Room for the values that PL/SQL may assign, in bytes.
@@ -78,6 +103,18 @@ pub struct Binds(Vec<Variable>);
 impl Binds {
     fn find(&self, name: &str) -> Option<&Variable> {
         self.0.iter().find(|v| v.name.eq_ignore_ascii_case(name.trim_matches('"')))
+    }
+
+    fn find_mut(&mut self, name: &str) -> Option<&mut Variable> {
+        self.0.iter_mut().find(|v| v.name.eq_ignore_ascii_case(name.trim_matches('"')))
+    }
+
+    /// Adds a variable. It takes the place of one with the same name.
+    fn put(&mut self, new: Variable) {
+        match self.find_mut(&new.name) {
+            Some(v) => *v = new,
+            None => self.0.push(new),
+        }
     }
 
     pub fn as_number(&self, name: &str) -> Option<i64> {
@@ -144,11 +181,39 @@ fn length(text: &str) -> Option<(u32, Unit)> {
     words.next().is_none().then_some((n, unit))
 }
 
+/// Reads a type with its length.
+fn declaration(text: &str) -> Outcome<(Declared, SqlType)> {
+    let usage = || Failure::Usage(USAGE.into());
+    let end = text.find(|c: char| c == '(' || c.is_whitespace()).unwrap_or(text.len());
+    let (word, rest) = text.split_at(end);
+    let word = if word.eq_ignore_ascii_case("varchar") { "VARCHAR2" } else { word };
+    let (name, sql_type, longest) = TYPES.iter().find(|(n, ..)| n.eq_ignore_ascii_case(word)).ok_or_else(usage)?;
+    let length = match (rest.trim().is_empty(), longest) {
+        (true, _) => None,
+        (false, None) => return Err(usage()),
+        (false, Some(longest)) => {
+            let given = length(rest).ok_or_else(usage)?;
+            if given.0 > *longest {
+                return Err(sp2!(676, "Bind variable length cannot exceed {longest}").into());
+            }
+            Some(given)
+        }
+    };
+    Ok((Declared { name, length }, sql_type.clone()))
+}
+
 impl SqlPlus {
-    /// `VARIABLE [name [type]]`
+    /// `VARIABLE [name [type] [= value]]`
     pub fn variable(&mut self, args: &str) -> Outcome {
-        let mut words = Words::new(args);
+        let (declared, value) = match args.split_once('=') {
+            Some((declared, value)) => (declared, Some(value)),
+            None => (args, None),
+        };
+        let mut words = Words::new(declared);
         let Some(name) = words.next()?.map(|w| w.text) else {
+            if value.is_some() {
+                return Err(Failure::Usage(ASSIGNMENT_USAGE.into()));
+            }
             if self.binds.0.is_empty() {
                 return Err(sp2!(568, "No bind variables declared.").into());
             }
@@ -157,38 +222,34 @@ impl SqlPlus {
             return Ok(());
         };
         let ty = words.rest().trim();
-        if ty.is_empty() {
-            let v = self.binds.find(&name).ok_or_else(|| sp2!(552, "Bind variable \"{name}\" not declared."))?;
-            self.out.message(&v.show());
-            return Ok(());
-        }
-        if !name.starts_with(char::is_alphabetic) || !name.chars().all(crate::substitution::is_name_character) {
+        let value = match value.map(|v| Words::new(v).next()).transpose()? {
+            Some(None) => {
+                let message = if ty.is_empty() {
+                    sp2!(1657, "Variable assignment requires a value following equal sign.")
+                } else {
+                    sp2!(306, "Invalid option.")
+                };
+                return Err(Failure::with_usage(message, ASSIGNMENT_USAGE));
+            }
+            value => value.flatten(),
+        };
+        let is_name = name.starts_with(char::is_alphabetic) && name.chars().all(crate::substitution::is_name_character);
+        if !is_name && (value.is_some() || !ty.is_empty()) {
             return Err(sp2!(553, "Illegal variable name \"{name}\".").into());
         }
-        let usage = || Failure::Usage(USAGE.into());
-        let end = ty.find(|c: char| c == '(' || c.is_whitespace()).unwrap_or(ty.len());
-        let (word, rest) = ty.split_at(end);
-        let word = if word.eq_ignore_ascii_case("varchar") { "VARCHAR2" } else { word };
-        let (type_name, sql_type, longest) = TYPES.iter().find(|(n, ..)| n.eq_ignore_ascii_case(word)).ok_or_else(usage)?;
-        let length = match (rest.trim().is_empty(), longest) {
-            (true, _) => None,
-            (false, None) => return Err(usage()),
-            (false, Some(longest)) => {
-                let given = length(rest).ok_or_else(usage)?;
-                if given.0 > *longest {
-                    return Err(sp2!(676, "Bind variable length cannot exceed {longest}").into());
-                }
-                Some(given)
+        if !ty.is_empty() {
+            let (declared, ty) = declaration(ty)?;
+            self.binds.put(Variable { name: name.clone(), declared, ty, value: Value::Null, printed: false });
+        }
+        let v = self.binds.find_mut(&name).ok_or_else(|| sp2!(552, "Bind variable \"{name}\" not declared."))?;
+        match value {
+            Some(w) => v.value = v.parse(&w.text)?,
+            None if ty.is_empty() => {
+                let text = v.show();
+                self.out.message(&text);
             }
-        };
-        self.binds.0.retain(|v| !v.name.eq_ignore_ascii_case(&name));
-        self.binds.0.push(Variable {
-            name,
-            declared: Declared { name: type_name, length },
-            ty: sql_type.clone(),
-            value: Value::Null,
-            printed: false,
-        });
+            None => {}
+        }
         Ok(())
     }
 
@@ -273,6 +334,34 @@ mod tests {
         for wrong in ["a date", "a varchar2(0)", "a varchar2(4001)", "a number(3)", "1a number", "zz"] {
             assert!(app.variable(wrong).is_err(), "{wrong}");
         }
+    }
+
+    #[test]
+    fn values_are_assigned() {
+        let mut app = SqlPlus::for_tests();
+        for (args, value) in [
+            ("n number = 1.5e3", Value::Number(1500.into())),
+            ("n = -7", Value::Number((-7).into())),
+            ("n=''", Value::Null),
+            ("d binary_double=2.5", Value::Double(2.5)),
+            ("s varchar2(9) = 'it''s=x'", Value::Text("it's=x".into())),
+            ("c char = x", Value::Text("x".into())),
+        ] {
+            app.variable(args).unwrap();
+            let name = args.split([' ', '=']).next().unwrap();
+            assert_eq!(app.binds.find(name).unwrap().value, value, "{args}");
+        }
+        for (wrong, code) in [
+            ("n number = x", 425),
+            ("s varchar2(2) = abc", 631),
+            ("l clob = 'x'", 1658),
+            ("r refcursor = 1", 1658),
+            ("unknown = 1", 552),
+        ] {
+            assert!(matches!(app.variable(wrong), Err(Failure::Command(m)) if m.code == code), "{wrong}");
+        }
+        assert!(app.variable("n =").is_err() && app.variable("= 1").is_err());
+        assert!(app.variable("x number =").is_err() && app.binds.find("x").is_none());
     }
 
     #[test]

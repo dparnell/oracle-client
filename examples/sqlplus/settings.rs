@@ -1,8 +1,9 @@
 //! The system variables behind `SET`, `SHOW` and `STORE`.
 //!
 //! [`SETTINGS`] has one row for each variable. Most are plain switches, numbers, characters or texts and need
-//! nothing else; the rest name functions of [`custom`].
+//! nothing else; the rest name functions of [`custom`] and [`markup`].
 mod custom;
+mod markup;
 
 use crate::app::SqlPlus;
 use crate::lexer::{excerpt, Keyword, Words};
@@ -10,6 +11,7 @@ use crate::message::{sp2, Failure, Outcome};
 use std::ops::RangeInclusive;
 
 pub use custom::*;
+pub use markup::*;
 
 /// Current values of the system variables.
 #[derive(Debug, Clone)]
@@ -38,8 +40,7 @@ pub struct Settings {
     pub escape: Option<char>,
     pub escape_filename: Option<char>,
     pub exit_commit: bool,
-    /// Least number of rows that are reported; zero for none.
-    pub feedback: u32,
+    pub feedback: Feedback,
     pub flagger: Flagger,
     pub flush: bool,
     pub heading: bool,
@@ -48,6 +49,8 @@ pub struct Settings {
     pub instance: Option<String>,
     pub line_size: u32,
     pub lob_offset: u32,
+    /// Characters of large objects that come with their row.
+    pub lob_prefetch: u32,
     pub log_source: String,
     pub long: u32,
     pub long_chunk_size: u32,
@@ -62,6 +65,10 @@ pub struct Settings {
     pub pause: Pause,
     pub record_separator: RecordSeparator,
     pub record_separator_char: Option<char>,
+    /// Most rows that a query shows.
+    pub row_limit: Option<u32>,
+    /// Rows that come with the execution of a query.
+    pub row_prefetch: u32,
     pub secured_columns: Option<SecuredColumns>,
     pub server_output: ServerOutput,
     pub shift_in_out: bool,
@@ -75,6 +82,8 @@ pub struct Settings {
     pub sql_prefix: Option<char>,
     pub prompt: String,
     pub sql_terminator: Option<char>,
+    /// Statements whose cursors are kept for the next execution.
+    pub statement_cache: u32,
     pub suffix: String,
     pub tab: bool,
     pub terminal_output: bool,
@@ -88,6 +97,16 @@ pub struct Settings {
     pub xml_optimization_check: bool,
     pub xquery: XQueryOptions,
     pub preliminary: bool,
+}
+
+impl Settings {
+    /// Least number of rows that are reported, or zero. With a limit, rows are always counted.
+    pub fn least_reported(&self) -> u64 {
+        match self.row_limit {
+            Some(_) => 1,
+            None => self.feedback.least.into(),
+        }
+    }
 }
 
 impl Default for Settings {
@@ -117,7 +136,7 @@ impl Default for Settings {
             escape: None,
             escape_filename: None,
             exit_commit: true,
-            feedback: 6,
+            feedback: Feedback { least: 6, only: false, sql_id: false },
             flagger: Flagger::Off,
             flush: true,
             heading: true,
@@ -125,6 +144,7 @@ impl Default for Settings {
             instance: None,
             line_size: 80,
             lob_offset: 1,
+            lob_prefetch: 0,
             log_source: String::new(),
             long: 80,
             long_chunk_size: 80,
@@ -138,6 +158,8 @@ impl Default for Settings {
             pause: Pause::default(),
             record_separator: RecordSeparator::Wrapped,
             record_separator_char: Some(' '),
+            row_limit: None,
+            row_prefetch: 1,
             secured_columns: None,
             server_output: ServerOutput::default(),
             shift_in_out: false,
@@ -151,6 +173,7 @@ impl Default for Settings {
             sql_prefix: Some('#'),
             prompt: "SQL> ".into(),
             sql_terminator: Some(';'),
+            statement_cache: 0,
             suffix: "sql".into(),
             tab: true,
             terminal_output: true,
@@ -317,10 +340,12 @@ static SETTINGS: &[Setting] = {
         row("flush", 3, Switch(|s| &mut s.flush)),
         row("heading", 3, Switch(|s| &mut s.heading)),
         row("headsep", 5, Symbol(|s| &mut s.heading_separator, '|', Punctuation)),
+        not_stored(row("history", 4, custom(set_history, show_history, |_| String::new()))),
         not_stored(row("instance", 8, custom(set_instance, show_instance, |_| String::new()))),
         row("linesize", 3, Number(|s| &mut s.line_size, 1..=32767)),
         shown("lno", 0, |app| Ok(format!("lno {}", app.page.line_number(&app.settings)))),
         not_stored(row("loboffset", 5, Number(|s| &mut s.lob_offset, 1..=2_000_000_000))),
+        row("lobprefetch", 7, Number(|s| &mut s.lob_prefetch, 0..=32767)),
         row(
             "logsource",
             9,
@@ -359,6 +384,8 @@ static SETTINGS: &[Setting] = {
             0,
             custom(set_scan, |app| Ok(format!("scan {}", on_off(app.settings.define.is_some()))), |_| String::new()),
         )),
+        row("rowlimit", 5, custom(set_rowlimit, show_rowlimit, store_rowlimit)),
+        row("rowprefetch", 7, Number(|s| &mut s.row_prefetch, 1..=32767)),
         row("securedcol", 10, custom(set_securedcol, show_securedcol, store_securedcol)),
         row(
             "serveroutput",
@@ -402,6 +429,15 @@ static SETTINGS: &[Setting] = {
         row("sqlprefix", 6, Symbol(|s| &mut s.sql_prefix, '#', Punctuation)),
         row("sqlprompt", 4, Text(|s| &mut s.prompt, 50)),
         row("sqlterminator", 4, Symbol(|s| &mut s.sql_terminator, ';', Punctuation)),
+        row(
+            "statementcache",
+            10,
+            custom(
+                set_statementcache,
+                |app| Ok(format!("statementcache is {}", app.settings.statement_cache)),
+                |s| format!("set statementcache {}", s.statement_cache),
+            ),
+        ),
         row("suffix", 3, Text(|s| &mut s.suffix, 80)),
         row("tab", 0, Switch(|s| &mut s.tab)),
         row("termout", 4, Switch(|s| &mut s.terminal_output)),
@@ -432,7 +468,10 @@ static SETTINGS: &[Setting] = {
             custom(SqlPlus::set_error_logging, |app| Ok(app.show_error_logging()), |_| String::new()),
         )),
         // Reports on the database. They print their result themselves.
+        hidden(shown("con_id", 0, SqlPlus::show_container_id)),
+        hidden(shown("con_name", 0, SqlPlus::show_container_name)),
         hidden(shown("edition", 7, SqlPlus::show_edition)),
+        hidden(shown("pdbs", 0, SqlPlus::show_pluggable_databases)),
         hidden(shown("sga", 3, SqlPlus::show_sga)),
         hidden(row("_prelim", 0, Switch(|s| &mut s.preliminary))),
         hidden(shown("_restrict", 0, |app| Ok(format!("_restrict {}", app.restriction)))),

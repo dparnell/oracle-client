@@ -6,6 +6,7 @@ use crate::columns::Columns;
 use crate::command::{recognize, statement, Command, Language, Recognized};
 use crate::errorlog::ErrorLog;
 use crate::exit::{ExitStatus, Reaction};
+use crate::history::History;
 use crate::input::Input;
 use crate::interrupt::Interrupt;
 use crate::message::{sp2, Failure, Outcome};
@@ -60,6 +61,9 @@ pub struct SqlPlus {
     pub last_compiled: Option<String>,
     /// Commands separated by `SET CMDSEP` that are still to be executed.
     pending: VecDeque<String>,
+    pub history: History,
+    /// Lines of an entry of the history that is executed again.
+    pub replay: Option<VecDeque<String>>,
     /// Unknown commands in a row.
     unknown: u32,
 }
@@ -95,6 +99,8 @@ impl SqlPlus {
             exit: None,
             last_compiled: None,
             pending: VecDeque::new(),
+            history: History::default(),
+            replay: None,
             unknown: 0,
         };
         app.out.adopt(&app.settings);
@@ -127,6 +133,7 @@ impl SqlPlus {
     pub fn run(&mut self) {
         while self.exit.is_none() {
             let prompt = self.command_prompt();
+            self.history.expect_command();
             match self.next_line(&prompt) {
                 Ok(Some(line)) => self.execute_line(line),
                 Ok(None) => break,
@@ -168,6 +175,13 @@ impl SqlPlus {
 
     /// Reads a line from the running script or the terminal, showing the prompt as the settings demand.
     pub fn read_line(&mut self, prompt: &str) -> Outcome<Option<String>> {
+        if let Some(lines) = &mut self.replay {
+            let line = lines.pop_front();
+            if line.is_none() {
+                self.replay = None;
+            }
+            return Ok(line);
+        }
         let echo = self.settings.echo;
         if self.input.is_script() {
             self.out.set_visible(self.settings.terminal_output);
@@ -191,18 +205,21 @@ impl SqlPlus {
             self.out.typed(line);
             self.out.end_command();
         }
+        if let Some(line) = &line {
+            self.history.record(line);
+        }
         Ok(line)
     }
 
-    /// Reads the next command line. The end of a script leads back to where it was started.
+    /// Reads the next command line. The end of a script or a replay leads back to where it was started.
     fn next_line(&mut self, prompt: &str) -> Outcome<Option<String>> {
         if let Some(line) = self.pending.pop_front() {
             return Ok(Some(line));
         }
         loop {
-            let depth = self.input.depth();
+            let is_nested = self.input.is_script() || self.replay.is_some();
             let line = self.read_line(prompt)?;
-            if line.is_some() || depth == 0 {
+            if line.is_some() || !is_nested {
                 return Ok(line);
             }
         }
@@ -460,6 +477,7 @@ impl SqlPlus {
             Command::Get => self.get(args),
             Command::Header => self.title(Place::Header, args),
             Command::Help => self.help(args),
+            Command::History => self.history(args),
             Command::Host => self.host(args),
             Command::Input => self.insert_lines(args),
             Command::List => self.list(args),
@@ -495,7 +513,7 @@ impl SqlPlus {
     }
 
     /// Rejects commands that `-RESTRICT` or the product user profile disables.
-    fn check_allowed(&self, command: Command) -> Outcome {
+    pub fn check_allowed(&self, command: Command) -> Outcome {
         let (name, level) = match command {
             Command::Edit => ("EDIT", 1),
             Command::Host => ("HOST", 1),

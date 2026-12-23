@@ -195,7 +195,7 @@ impl SqlPlus {
                 };
                 match result {
                     Err(e) => self.show_error(&e, ""),
-                    Ok(()) if self.settings.feedback > 0 => self.out.notice(text),
+                    Ok(()) if self.settings.feedback.least > 0 => self.out.notice(text),
                     Ok(()) => {}
                 }
             }

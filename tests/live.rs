@@ -517,6 +517,24 @@ fn cached_statements_survive_ddl() {
 }
 
 #[test]
+fn statement_cache_can_be_changed() {
+    let c = connect!();
+    let parses = || one::<i64>(&c, &format!("select value from v$sesstat natural join v$statname where name = 'parse count (total)' and sid = ({SID})"));
+    let parsed = || {
+        let before = parses();
+        for _ in 0..10 {
+            assert_eq!(one::<i32>(&c, "select 4711 from dual"), 4711);
+        }
+        parses() - before
+    };
+    parsed();
+    let cached = parsed();
+    c.set_statement_cache(0);
+    let uncached = parsed();
+    assert!(cached < 5 && uncached >= 10, "{cached} {uncached}");
+}
+
+#[test]
 fn session_attributes() {
     let c = connect!();
     c.set_client_info(ClientInfo { identifier: Some("ident".into()), module: Some("mod".into()), action: Some("act".into()), info: Some("inf".into()), ..Default::default() }).unwrap();

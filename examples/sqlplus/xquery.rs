@@ -33,13 +33,16 @@ impl SqlPlus {
         let expression = statement.trim_start().get("xquery".len()..).unwrap_or_default().trim();
         let sql = query(expression, &self.settings.xquery);
         let session = self.session.as_ref().ok_or_else(not_connected)?;
-        let rows = session.connection.query(&sql, &())?;
+        let mut prepared = session.connection.prepare(&sql);
+        let rows = prepared.query(&())?;
         let count = self.show_rows(rows, false)?;
-        if self.settings.feedback > 0 && count > 0 && count >= u64::from(self.settings.feedback) {
+        let least = self.settings.least_reported();
+        if least > 0 && count > 0 && count >= least {
             self.out.message(&format!("\n{count} item(s) selected.\n"));
-        } else if self.settings.feedback > 0 {
+        } else if least > 0 {
             self.out.message("");
         }
+        self.show_sql_id(prepared.sql_id());
         Ok(())
     }
 }

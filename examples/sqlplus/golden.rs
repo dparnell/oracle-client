@@ -1,6 +1,7 @@
 //! Runs commands without a connection and compares the output with that of the original, release 11.2.0.4.
 //!
-//! The files `golden/*.out` are what `sqlplus -S /nolog < golden/*.in` printed.
+//! The files `golden/*.out` are what `sqlplus -S /nolog < golden/*.in` printed. Settings that came with later releases
+//! are left out of the comparison.
 use crate::app::SqlPlus;
 use crate::input::Input;
 use crate::output::Output;
@@ -31,15 +32,24 @@ fn run(commands: &'static str) -> String {
     String::from_utf8(bytes).unwrap().replace('\r', "")
 }
 
+/// Starts of the lines about settings that release 11.2 does not have, in `SHOW` and `STORE SET`.
+const NEWER: &[&str] = &["history is ", "lobprefetch ", "markup CSV ", "rowlimit ", "rowprefetch ", "statementcache is "];
+
+fn is_newer(line: &str) -> bool {
+    let line = line.strip_prefix("set ").unwrap_or(line);
+    NEWER.iter().any(|start| line.starts_with(start))
+}
+
 fn compare(commands: &'static str, expected: &str) {
     const DAY_OF_THE_ORIGINAL: &str = "22-DEC-26";
     let today = crate::timing::today("%d-%b-%y").to_uppercase();
     let expected = expected.replace(DAY_OF_THE_ORIGINAL, &today);
     let output = run(commands);
-    for (i, (ours, theirs)) in output.lines().zip(expected.lines()).enumerate() {
+    let output: Vec<&str> = output.lines().filter(|line| !is_newer(line)).collect();
+    for (i, (ours, theirs)) in output.iter().copied().zip(expected.lines()).enumerate() {
         assert_eq!(ours, theirs, "line {}", i + 1);
     }
-    assert_eq!(output.lines().count(), expected.lines().count());
+    assert_eq!(output.len(), expected.lines().count());
 }
 
 macro_rules! golden {

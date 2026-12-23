@@ -104,7 +104,7 @@ impl SqlPlus {
         }
         let name = with_extension(&w.text, "LST");
         let markup = &self.settings.markup;
-        let document = (markup.html && markup.spool).then(|| self.html_start());
+        let document = (markup.is_html() && markup.spool).then(|| self.html_start());
         self.out.start_spool(&name, mode, document.as_deref()).map_err(|error| match error.kind() {
             io::ErrorKind::AlreadyExists => {
                 sp2!(771, "File \"{name}\" already exists.\nUse another name or \"SPOOL filename[.ext] REPLACE\"").into()
@@ -119,7 +119,7 @@ impl SqlPlus {
         // Used when `HEAD` is empty.
         const STYLE: &str = include_str!("style.html");
         let head = if m.head.is_empty() { STYLE.trim_end() } else { &m.head };
-        if !m.html {
+        if !m.is_html() {
             return head.to_string();
         }
         let body = if m.body.is_empty() { "<body>".to_string() } else { format!("<body {}>", m.body) };

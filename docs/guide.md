@@ -177,7 +177,8 @@ let ids: Vec<i32> = r.out_all("ids")?;
 ```
 
 **Large results** are fetched in batches of `Config::fetch_size` or `Statement::fetch_size` rows while you iterate. A `Statement` can
-be executed again and again. The connection also keeps the cursors of the last `Config::statement_cache` statements.
+be executed again and again. The connection also keeps the cursors of the last `Config::statement_cache` statements;
+`set_statement_cache` changes that number later.
 
 `sql_id()` of an executed statement is its key in `V$SQL` (12.2).
 

@@ -63,9 +63,10 @@ impl Output {
 
     /// Takes over the markup alone, as the command line does.
     pub fn adopt_markup(&mut self, m: &Markup) {
-        self.format.html = m.html;
+        self.format.html = m.is_html();
         self.format.preformat = m.preformat;
         self.format.entity_map = m.entity_map;
+        self.format.tab &= !m.csv.on;
     }
 
     /// Writes the message about a wrong command.
@@ -83,10 +84,10 @@ impl Output {
     /// Takes over the settings that concern output.
     pub fn adopt(&mut self, s: &Settings) {
         self.format = Format {
-            html: s.markup.html,
+            html: s.markup.is_html(),
             preformat: s.markup.preformat,
             entity_map: s.markup.entity_map,
-            tab: s.tab,
+            tab: s.tab && !s.markup.csv.on,
             trim_output: s.trim_output,
             trim_spool: s.trim_spool,
             line_size: s.line_size as usize,

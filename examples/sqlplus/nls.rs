@@ -119,6 +119,16 @@ impl SqlPlus {
         }
     }
 
+    /// Text of a number without `FORMAT`, of at most `width` characters.
+    pub fn number_text(&self, value: &Value, width: usize) -> String {
+        self.localize(match value {
+            Value::Number(n) => general_number(n, width),
+            Value::Float(f) => general_float(f64::from(*f), true, width),
+            Value::Double(f) => general_float(*f, false, width),
+            _ => String::new(),
+        })
+    }
+
     /// Text of a value without `FORMAT`. Numbers get at most `width` characters.
     pub fn value_text(&mut self, value: &Value, c: &Column, width: usize) -> Outcome<String> {
         let (offset, long) = (u64::from(self.settings.lob_offset), u64::from(self.settings.long));
@@ -133,9 +143,7 @@ impl SqlPlus {
                 SqlType::LongRaw => hex(&b[..b.len().min(long as usize)]),
                 _ => hex(b),
             },
-            Value::Number(n) => self.localize(general_number(n, width)),
-            Value::Float(f) => self.localize(general_float(f64::from(*f), true, width)),
-            Value::Double(f) => self.localize(general_float(*f, false, width)),
+            Value::Number(_) | Value::Float(_) | Value::Double(_) => self.number_text(value, width),
             Value::Timestamp(t) => match &self.session {
                 // Only the server knows the names of time zones and their offsets.
                 Some(s) if matches!(t.zone, Zone::Region(_)) => {

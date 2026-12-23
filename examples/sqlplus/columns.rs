@@ -39,6 +39,8 @@ pub struct ColumnSpec {
     pub new_line: bool,
     pub wrap: Option<Wrap>,
     pub entity_map: Option<bool>,
+    /// `COLUMN` alone does not list it.
+    hidden: bool,
 }
 
 impl ColumnSpec {
@@ -59,6 +61,7 @@ impl ColumnSpec {
             new_line: false,
             wrap: None,
             entity_map: None,
+            hidden: false,
         }
     }
 
@@ -154,17 +157,31 @@ const BUILT_IN: &[(&str, &str, &str, bool)] = &[
     ("ROWLABEL", "", "A15", false),
 ];
 
+/// Those of reports that release 11.2 does not have. They are not listed.
+const NEWER: &[(&str, &str, &str, bool)] = &[
+    ("NAME_COL_PLUS_PDB_CONTAINER", "CON_NAME", "a30", true),
+    ("NAME_COL_PLUS_PDB_CONTAINERID", "CON_ID", "a30", true),
+    ("NAME_COL_PLUS_PDB_CON_ID", "CON_ID", "", false),
+    ("NAME_COL_PLUS_PDB_NAME", "CON_NAME", "a30", true),
+    ("NAME_COL_PLUS_PDB_OPEN_MODE", "OPEN MODE", "a10", false),
+    ("NAME_COL_PLUS_PDB_RESTRICTED", "RESTRICTED", "a10", false),
+];
+
 impl Columns {
     /// The definitions that exist from the start.
     pub fn built_in() -> Columns {
         let given = |t: &str| (!t.is_empty()).then(|| t.to_string());
-        let list = BUILT_IN.iter().map(|&(name, heading, format, words)| ColumnSpec {
-            heading: given(heading),
-            format: given(format),
-            wrap: words.then_some(Wrap::Word),
-            ..ColumnSpec::new(name)
-        });
-        Columns { list: list.collect() }
+        let specs = |table: &[(&str, &str, &str, bool)], hidden| -> Vec<ColumnSpec> {
+            let spec = |&(name, heading, format, words): &(&str, &str, &str, bool)| ColumnSpec {
+                heading: given(heading),
+                format: given(format),
+                wrap: words.then_some(Wrap::Word),
+                hidden,
+                ..ColumnSpec::new(name)
+            };
+            table.iter().map(spec).collect()
+        };
+        Columns { list: [specs(BUILT_IN, false), specs(NEWER, true)].concat() }
     }
 
     /// The definition for a column, whether it is on or not.
@@ -212,7 +229,7 @@ impl SqlPlus {
         let separator = self.settings.heading_separator;
         let mut words = Words::new(args);
         let Some(name) = words.next()?.map(|w| w.text) else {
-            let all: Vec<String> = self.table(kind).list.iter().map(|c| c.show(kind, separator)).collect();
+            let all: Vec<String> = self.table(kind).list.iter().filter(|c| !c.hidden).map(|c| c.show(kind, separator)).collect();
             if all.is_empty() && kind == "COLUMN" {
                 return Err(sp2!(45, "* no COLUMN defined").into());
             }
@@ -231,7 +248,7 @@ impl SqlPlus {
             self.out.message(&spec.show(kind, separator));
             return Ok(());
         }
-        let mut spec = known.unwrap_or_else(|| ColumnSpec::new(&name));
+        let mut spec = known.map_or_else(|| ColumnSpec::new(&name), |c| ColumnSpec { hidden: false, ..c });
         if self.column_options(kind, &mut spec, &mut words)? {
             self.table(kind).put(spec);
         } else {

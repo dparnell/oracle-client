@@ -301,19 +301,25 @@ impl SqlPlus {
                 .map_err(|error| Failure::System { message: sp2!(110, "Cannot create save file \"{name}\""), error })?;
             self.out.message(&format!("Wrote file {name}\n"));
         }
+        self.open_editor(&name)?;
+        if of_buffer {
+            self.load_buffer(&name)?;
+            return self.list("");
+        }
+        Ok(())
+    }
+
+    /// Runs the program that `_EDITOR` names and waits for its end.
+    pub fn open_editor(&mut self, name: &str) -> Outcome {
         self.out.flush();
         let editor = self.defines.text("_EDITOR").to_string();
         let mut parts = editor.split_whitespace();
         let program = parts.next().unwrap_or(if cfg!(windows) { "notepad" } else { "vi" });
         std::process::Command::new(program)
             .args(parts)
-            .arg(&name)
+            .arg(name)
             .status()
             .map_err(|error| Failure::System { message: sp2!(646, "Unable to complete EDIT command"), error })?;
-        if of_buffer {
-            self.load_buffer(&name)?;
-            return self.list("");
-        }
         Ok(())
     }
 }

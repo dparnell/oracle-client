@@ -3,6 +3,11 @@
 //! It behaves like the program that Oracle ships with release 11.2: the same commands with the same abbreviations,
 //! settings, prompts, messages and report layout.
 //!
+//! Some features of later releases are there too, and behave as in release 21: `SET MARKUP CSV`, `HISTORY`,
+//! `SET FEEDBACK ONLY` and `SQL_ID`, `SET ROWLIMIT`, `VARIABLE` with a value, `SHOW PDBS`, `CON_NAME` and `CON_ID`,
+//! the privileges from `SYSBACKUP` to `SYSRAC`, and `SET ROWPREFETCH`, `LOBPREFETCH` and `STATEMENTCACHE`. Usage notes and
+//! `HELP` are those of release 11.2 and do not mention them.
+//!
 //! ```text
 //! cargo run --example sqlplus -- scott/tiger@//localhost:1521/XEPDB1
 //! cargo run --example sqlplus -- -S /nolog @script.sql argument
@@ -11,7 +16,7 @@
 //! The modules, roughly from the outside in:
 //!
 //! - `cli` evaluates the command line, `app` holds the state and reads and dispatches commands.
-//! - `input`, `interrupt`, `lexer`, `command`, `substitution` and `buffer` deal with what is typed.
+//! - `input`, `interrupt`, `lexer`, `command`, `substitution`, `buffer` and `history` deal with what is typed.
 //! - `settings`, `columns`, `breaks`, `titles`, `binds`, `timing` and `exit` are the commands that change the state.
 //! - `session`, `execute`, `describe`, `autotrace`, `copy`, `admin`, `dictionary`, `xquery` and `errorlog` talk to the
 //!   database.
@@ -36,6 +41,7 @@ mod files;
 mod format;
 #[cfg(test)]
 mod golden;
+mod history;
 mod html;
 mod input;
 mod interrupt;

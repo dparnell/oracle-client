@@ -154,7 +154,14 @@ impl SqlPlus {
                 .query("SELECT PLAN_TABLE_OUTPUT FROM TABLE(DBMS_XPLAN.DISPLAY('PLAN_TABLE', :1))", &(id,))?;
             let lines: oraclient::Result<Vec<Option<String>>> = rows.map(|row| row?.get(0)).collect();
             let lines: Vec<String> = lines?.into_iter().map(|l| l.unwrap_or_default().trim_end().to_string()).collect();
-            self.out.preformatted_with_tabs(&lines.join("\n"));
+            let csv = self.settings.markup.csv;
+            if csv.on {
+                for line in lines {
+                    self.out.markup(&csv.text(if line.is_empty() { " " } else { &line }));
+                }
+            } else {
+                self.out.preformatted_with_tabs(&lines.join("\n"));
+            }
         } else {
             self.show_old_plan(&id)?;
         }
@@ -174,10 +181,10 @@ impl SqlPlus {
              WHERE STATEMENT_ID=:1 AND OTHER_TAG IS NOT NULL ORDER BY ID";
         let c = self.connected("SET AUTOTRACE")?.connection.clone();
         let page_size = std::mem::replace(&mut self.settings.page_size, 0);
-        let result = c.query(SQL, &(id, id)).map_err(Into::into).and_then(|rows| self.show_rows(rows, false)).and_then(|_| {
+        let result = c.query(SQL, &(id, id)).map_err(Into::into).and_then(|rows| self.show_all_rows(rows)).and_then(|_| {
             let rows = c.query(REMOTE, &(id,))?;
             self.out.message("");
-            self.show_rows(rows, false)
+            self.show_all_rows(rows)
         });
         self.settings.page_size = page_size;
         result.map(|_| ())
