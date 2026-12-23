@@ -352,7 +352,7 @@ N: 10  17 <23 bytes>  51 00 00 00  04 00 00 00  51   02 00 04 00 16 00 00 00 …
                       row size     4 columns         descriptor: NUMBER(4), 22 bytes         name
 ```
 
-In native recordings of the original client, which announces other capabilities, the first length has four bytes.
+The first length has four bytes if the client sets bit `20` of [compile capability 31](09-capabilities.md#31-calls-oci2), as the original does.
 
 ### 17 PFN: piggyback function
 

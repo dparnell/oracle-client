@@ -91,13 +91,21 @@ connection at the first call. For some of them the original client offers an old
 The original client also offers representation 10 for the types 1 and 8. If the server takes it, which it does when both sides have the same character set, text in the arguments of calls has
 no length byte of its own. This client only offers 1, with length bytes.
 
+### Capabilities
+
+The elements that decide how messages look. All elements and bits, and what each release sends: [09-capabilities](09-capabilities.md).
+
 | compile capability | meaning |
 |---|---|
 | 4 | logon protocols the client knows: bits 1 and 4 for [those of 9i and older](02-security.md#logon-to-9i-and-older-o3logon) |
 | 7 | [**field version**](#field-versions). Many calls have fields that exist only from some version on. Both sides use the lower one |
 | 15, bit 1 | replies end with a status word |
+| 15, bit 8 | indicator and return code are left out in rows |
+| 15, bit `20` | repeated values are left out in rows |
 | 23 | LOB features; `CF` is what a client with JSON support sends |
 | 27 | two-byte type codes |
+| 31, bit `20` | first length of DCB is a ub4. This client does not set it |
+| 34 | highest server piggyback understood |
 | 37, bit 2 | newer time zone data |
 | 37, bit 8 | logical transaction ids in server piggybacks |
 | 37, bit `10` | implicit results |
