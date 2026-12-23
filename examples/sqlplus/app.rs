@@ -565,7 +565,7 @@ impl SqlPlus {
             Failure::System { message, error } => {
                 // The system's own message takes the place of the one about a script.
                 if message.code != 310 || self.on_os_error == Reaction::default() {
-                    self.out.message(&message.to_string());
+                    self.out.mistake(&message);
                 }
                 self.after_os_error(&error);
             }

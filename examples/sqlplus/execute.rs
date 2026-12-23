@@ -298,8 +298,8 @@ impl SqlPlus {
             let lines: Vec<Option<String>> = got.out_all("LINES")?;
             for line in lines.into_iter().take(count as usize) {
                 let line = line.unwrap_or_default();
-                // Words are all that counts here, so an empty line has nothing to show.
-                if output.format != OutputFormat::WordWrapped || !line.trim().is_empty() {
+                // Words are all that counts here, so blanks alone have nothing to show.
+                if output.format != OutputFormat::WordWrapped || !line.trim_matches(' ').is_empty() {
                     self.text_lines(&line, wrap);
                 }
             }

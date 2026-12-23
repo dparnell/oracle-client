@@ -254,17 +254,23 @@ fn with_attributes(name: &str, kind: &TypeKind) -> String {
     format!("{name}({})", parts.join(", "))
 }
 
-/// Cuts a text into pieces of a width. Its own line breaks are kept.
+/// Cuts a text into pieces of a width. A line break after a piece of the full width makes a line of its own.
 pub fn wrap_characters(text: &str, width: usize) -> Vec<String> {
+    let text: Vec<char> = text.chars().collect();
+    let mut rest = text.as_slice();
     let mut out = Vec::new();
-    for line in text.strip_suffix('\n').unwrap_or(text).split('\n') {
-        let line: Vec<char> = line.trim_end_matches('\r').chars().collect();
-        if line.is_empty() {
-            out.push(String::new());
+    loop {
+        let window = &rest[..rest.len().min(width.max(1))];
+        let (line, used) = match window.iter().position(|&c| c == '\n') {
+            Some(end) => (&window[..end], end + 1),
+            None => (window, window.len()),
+        };
+        out.push(line.iter().collect::<String>().trim_end_matches('\r').to_string());
+        rest = &rest[used..];
+        if rest.is_empty() {
+            return out;
         }
-        out.extend(line.chunks(width.max(1)).map(|c| c.iter().collect::<String>()));
     }
-    out
 }
 
 /// Like [`wrap_characters`], but cuts at blanks where possible.
@@ -281,22 +287,49 @@ pub fn wrap_error(text: &str, width: usize) -> Vec<String> {
 
 /// Cuts at the last blank that leaves at most `longest` characters, and words without one after `width`.
 fn wrap_at_blanks(text: &str, width: usize, longest: usize) -> Vec<String> {
+    let is_blank = |c: &char| c.is_whitespace() && *c != '\n';
+    let text: Vec<char> = text.chars().collect();
+    let mut rest = text.as_slice();
     let mut out = Vec::new();
-    for line in text.strip_suffix('\n').unwrap_or(text).split('\n') {
-        let mut rest: Vec<char> = line.trim().chars().collect();
-        while rest.len() > longest {
-            let blank = rest[..=longest].iter().rposition(|c| c.is_whitespace()).filter(|&c| c > 0);
-            let cut = blank.unwrap_or(width);
-            if cut >= rest.len() {
-                break;
-            }
-            let tail = rest.split_off(cut);
-            out.push(rest.iter().collect::<String>().trim_end().to_string());
-            let start = tail.iter().position(|c| !c.is_whitespace()).unwrap_or(tail.len());
-            rest = tail[start..].to_vec();
+    loop {
+        rest = &rest[rest.iter().take_while(|c| is_blank(c)).count()..];
+        let end = rest.iter().position(|&c| c == '\n').unwrap_or(rest.len());
+        let blank = rest[..end].iter().take(longest + 1).rposition(is_blank);
+        let cut = match blank {
+            _ if end <= longest => end,
+            Some(blank) => blank,
+            None => end.min(width),
+        };
+        out.push(rest[..cut].iter().collect::<String>().trim_end().to_string());
+        // The line break after a line of the full width makes a line of its own.
+        let used = if cut == end && end < width { cut + 1 } else { cut };
+        rest = rest.get(used..).unwrap_or_default();
+        if rest.is_empty() {
+            return out;
         }
-        out.push(rest.into_iter().collect());
     }
+}
+
+/// Cuts a text after every `width` characters, whatever they are.
+pub fn chunks(text: &str, width: usize) -> Vec<String> {
+    let text: Vec<char> = text.chars().collect();
+    match text.is_empty() {
+        true => vec![String::new()],
+        false => text.chunks(width.max(1)).map(|c| c.iter().collect()).collect(),
+    }
+}
+
+/// Like [`chunks`], but cuts at blanks where possible.
+pub fn chunks_of_words(text: &str, width: usize) -> Vec<String> {
+    let mut rest: Vec<char> = text.trim_matches(' ').chars().collect();
+    let mut out = Vec::new();
+    while rest.len() > width {
+        let blank = rest[..=width].iter().rposition(|&c| c == ' ').filter(|&at| at > 0);
+        let tail = rest.split_off(blank.unwrap_or(width));
+        out.push(rest.iter().collect::<String>().trim_end_matches(' ').to_string());
+        rest = tail.into_iter().skip_while(|&c| c == ' ').collect();
+    }
+    out.push(rest.into_iter().collect());
     out
 }
 

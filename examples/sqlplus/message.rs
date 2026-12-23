@@ -10,10 +10,17 @@ pub struct Message {
 
 impl fmt::Display for Message {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.code != 0 {
-            write!(f, "SP2-{:04}: ", self.code)?;
+        write!(f, "{}{}", self.number(), self.text)
+    }
+}
+
+impl Message {
+    /// The number as it stands before the text.
+    pub fn number(&self) -> String {
+        match self.code {
+            0 => String::new(),
+            code => format!("SP2-{code:04}: "),
         }
-        f.write_str(&self.text)
     }
 }
 

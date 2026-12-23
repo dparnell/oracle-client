@@ -69,10 +69,10 @@ impl Output {
         self.format.tab &= !m.csv.on;
     }
 
-    /// Writes the message about a wrong command.
+    /// Writes the message about a wrong command. Tab stops count from the end of its number.
     pub fn mistake(&mut self, message: &Message) {
-        let text = message.to_string();
-        let mut text = text.trim_end_matches(' ');
+        self.put(&message.number(), false);
+        let mut text = message.text.trim_end_matches(' ');
         // The original writes this one in two parts.
         if let Some(at) = text.find("missing terminating quote").filter(|_| self.format.html) {
             self.markup(&format!("{}<br>", self.escape(&text[..at])));

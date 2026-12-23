@@ -173,6 +173,14 @@ mod tests {
     }
 
     #[test]
+    fn mistakes_are_escaped() {
+        assert_eq!(
+            html(|app| app.out.mistake(&crate::message::sp2!(42, "unknown \"<\" "))),
+            "SP2-0042: unknown &quot;&lt;&quot;\n<br>\n"
+        );
+    }
+
+    #[test]
     fn errors() {
         let text = html(|app| app.out.database_error(Some("select x\n       *"), "ERROR at line 1:", "ORA-1"));
         assert_eq!(text, "<pre>\nselect x\n       *\n</pre>\nERROR at line 1:\n<br>\nORA-1\n<br>\n\n\n");

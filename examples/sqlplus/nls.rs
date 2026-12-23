@@ -3,7 +3,7 @@ use crate::app::SqlPlus;
 use crate::columns::Wrap;
 use crate::format::{format_number, general_float, general_number, Format};
 use crate::message::Outcome;
-use crate::report::{wrap_characters, wrap_words};
+use crate::report::{chunks, chunks_of_words};
 use oraclient::{Column, Connection, IntervalDS, Object, SqlType, Timestamp, TypeKind, Value, Xml, Zone};
 use std::collections::HashMap;
 
@@ -221,12 +221,12 @@ impl SqlPlus {
         })
     }
 
-    /// Prints a text of any length in lines of the line size.
+    /// Prints a text of any length in lines of the line size. Its own line breaks count as characters.
     pub fn text_lines(&mut self, text: &str, wrap: Wrap) {
         let width = self.settings.line_size as usize;
         let lines = match wrap {
-            Wrap::Character => wrap_characters(text, width),
-            Wrap::Word => wrap_words(text, width),
+            Wrap::Character => chunks(text, width),
+            Wrap::Word => chunks_of_words(text, width),
             Wrap::Truncate => vec![text.chars().take(width).collect()],
         };
         for line in lines {
