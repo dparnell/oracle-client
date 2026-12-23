@@ -186,14 +186,16 @@ fn length(text: &str) -> Option<(u32, Unit)> {
     words.next().is_none().then_some((n, unit))
 }
 
-/// Reads a type with its length.
-fn declaration(text: &str) -> Outcome<(Declared, SqlType)> {
+/// Reads a type with its length. Texts that may vary need one if there is a value, and `VARCHAR` always does.
+fn declaration(text: &str, has_value: bool) -> Outcome<(Declared, SqlType)> {
     let usage = || Failure::Usage(USAGE.into());
     let end = text.find(|c: char| c == '(' || c.is_whitespace()).unwrap_or(text.len());
     let (word, rest) = text.split_at(end);
-    let word = if word.eq_ignore_ascii_case("varchar") { "VARCHAR2" } else { word };
+    let is_old = word.eq_ignore_ascii_case("varchar");
+    let word = if is_old { "VARCHAR2" } else { word };
     let (name, sql_type, longest) = TYPES.iter().find(|(n, ..)| n.eq_ignore_ascii_case(word)).ok_or_else(usage)?;
     let length = match (rest.trim().is_empty(), longest) {
+        (true, _) if is_old || has_value && name.ends_with("VARCHAR2") => return Err(usage()),
         (true, _) => None,
         (false, None) => return Err(usage()),
         (false, Some(longest)) => {
@@ -216,9 +218,6 @@ impl SqlPlus {
         };
         let mut words = Words::new(declared);
         let Some(name) = words.next()?.map(|w| w.text) else {
-            if value.is_some() {
-                return Err(Failure::Usage(ASSIGNMENT_USAGE.into()));
-            }
             if self.binds.0.is_empty() {
                 return Err(sp2!(568, "No bind variables declared.").into());
             }
@@ -243,10 +242,10 @@ impl SqlPlus {
             return Err(sp2!(553, "Illegal variable name \"{name}\".").into());
         }
         if !ty.is_empty() {
-            let (declared, ty) = declaration(ty)?;
+            let (declared, ty) = declaration(ty, value.is_some())?;
             self.binds.put(Variable { name: name.clone(), declared, ty, value: Value::Null, printed: false });
         }
-        let v = self.binds.find_mut(&name).ok_or_else(|| sp2!(552, "Bind variable \"{name}\" not declared."))?;
+        let v = self.binds.find_mut(&name).ok_or_else(|| sp2!(552, "Bind variable \"{}\" not declared.", name.to_lowercase()))?;
         match value {
             Some(w) => v.value = v.parse(&w.text)?,
             None if ty.is_empty() => {
@@ -272,8 +271,13 @@ impl SqlPlus {
             return Err(sp2!(568, "No bind variables declared.").into());
         }
         for name in names {
+            // A cursor can be printed once. The next attempt also ends the command.
+            let used = self.binds.find(&name).is_some_and(|v| v.printed);
             if let Err(f) = self.print_variable(&name) {
                 self.report(f);
+                if used {
+                    break;
+                }
             }
         }
         Ok(())
@@ -289,6 +293,7 @@ impl SqlPlus {
             }
             let count = self.show_rows(rows, false)?;
             self.row_count(count);
+            self.show_sql_id();
             return Ok(());
         }
         if v.ty == SqlType::Cursor {
@@ -297,13 +302,24 @@ impl SqlPlus {
             }
             return Err(sp2!(625, "Error printing variable \"{name}\"").into());
         }
-        if matches!(v.ty, SqlType::Clob | SqlType::NClob | SqlType::Blob | SqlType::Bfile) && matches!(v.value, Value::Null) {
+        if matches!(v.ty, SqlType::Clob | SqlType::NClob | SqlType::Blob) && v.value.is_null() {
             return Err(sp2!(1504, "Cannot print uninitialized LOB variable \"{}\"\n", v.name.to_uppercase()).into());
         }
-        let sql = format!("SELECT :{} {} FROM DUAL", v.name, v.name);
+        // With the character that ends texts of the original, which counts for the statement's identifier.
+        let sql = format!("SELECT :{} {} FROM SYS.DUAL\0", v.name, v.name);
         let parameters = self.binds.parameters(&[v.name.to_uppercase()], false, None)?;
-        let rows = self.connected("PRINT")?.connection.query(&sql, &parameters)?;
-        self.show_rows(rows, false)?;
+        // The server takes the locator of no file for null.
+        let null = (v.ty == SqlType::Bfile).then(|| "bfilename(NULL)".to_string());
+        let mut statement = self.connected("PRINT")?.connection.prepare(&sql);
+        let rows = statement.query(&parameters)?;
+        let usual = null.map(|null| std::mem::replace(&mut self.settings.null, null));
+        let shown = self.show_rows(rows, false);
+        if let Some(null) = usual {
+            self.settings.null = null;
+        }
+        shown?;
+        self.note_sql_id(statement.sql_id());
+        self.show_sql_id();
         self.out.blank_lines(1);
         Ok(())
     }
@@ -336,7 +352,9 @@ mod tests {
             app.variable(args).unwrap();
             assert_eq!(app.binds.0.last().unwrap().declared.to_string(), shown);
         }
-        for wrong in ["a date", "a varchar2(0)", "a varchar2(32768)", "a number(3)", "1a number", "zz"] {
+        for wrong in
+            ["a date", "a varchar2(0)", "a varchar2(32768)", "a number(3)", "1a number", "zz", "a varchar", "a nvarchar2 = x"]
+        {
             assert!(app.variable(wrong).is_err(), "{wrong}");
         }
     }
@@ -365,7 +383,7 @@ mod tests {
         ] {
             assert!(matches!(app.variable(wrong), Err(Failure::Command(m)) if m.code == code), "{wrong}");
         }
-        assert!(app.variable("n =").is_err() && app.variable("= 1").is_err());
+        assert!(app.variable("n =").is_err() && app.variable("= 1").is_ok());
         assert!(app.variable("x number =").is_err() && app.binds.find("x").is_none());
     }
 

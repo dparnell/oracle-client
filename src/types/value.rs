@@ -166,8 +166,19 @@ pub enum Value {
     Ref(Vec<u8>),
     Boolean(bool),
     Json(Json),
+    Xml(Box<Xml>),
     /// PL/SQL index-by table.
     Array(Vec<Value>),
+}
+
+/// A value of type `XMLTYPE`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Xml {
+    /// A text or, if it is long or was stored so, a CLOB.
+    pub content: Value,
+    /// It was composed or extracted by SQL/XML functions such as `XMLELEMENT` and may be a fragment. The tools of
+    /// Oracle show such values as they are, but indent the elements of others.
+    pub generated: bool,
 }
 
 impl Value {
@@ -197,6 +208,7 @@ impl Value {
             Value::Ref(_) => SqlType::Other(111),
             Value::Boolean(_) => SqlType::Boolean,
             Value::Json(_) => SqlType::Json,
+            Value::Xml(x) => x.content.sql_type(),
             Value::Array(v) => v.iter().find(|x| !x.is_null()).map_or(SqlType::Varchar, Value::sql_type),
         }
     }
@@ -292,6 +304,7 @@ impl FromValue for String {
             Value::URowid(r) => super::rowid::urowid_text(r),
             Value::Bytes(b) | Value::Ref(b) => crate::auth::hex(b),
             Value::Lob(l) if l.is_text() => l.read_to_string()?,
+            Value::Xml(x) => x.content.get()?,
             _ => return mismatch(v, "text"),
         })
     }
@@ -317,9 +330,22 @@ direct! {
     Timestamp, Timestamp, "a date or timestamp";
     IntervalYM, IntervalYM, "an interval";
     IntervalDS, IntervalDS, "an interval";
-    Lob, Lob, "a LOB";
     Cursor, Cursor, "a cursor";
     Object, Object, "an object";
+}
+impl FromValue for Lob {
+    fn from_value(v: &Value) -> Result<Self> {
+        match v {
+            Value::Lob(l) => Ok(l.clone()),
+            Value::Xml(x) => x.content.get(),
+            _ => mismatch(v, "a LOB"),
+        }
+    }
+}
+impl From<Lob> for Value {
+    fn from(v: Lob) -> Value {
+        Value::Lob(v)
+    }
 }
 /// Reads the JSON type, and JSON text or images in other columns.
 impl FromValue for Json {

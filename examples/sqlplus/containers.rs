@@ -170,7 +170,7 @@ impl SqlPlus {
     /// `SHOW CON_ID`
     pub fn show_container_id(&mut self) -> Outcome<String> {
         self.check_containers("SHOW CONTAINER")?;
-        self.show_query("select nvl(sys_context('USERENV', 'CON_ID'), 'Null') NAME_COL_PLUS_PDB_CONTAINERID from sys.dual", &())?;
+        self.show_query("select DECODE(sys_context('USERENV', 'CON_ID'),NULL,'Null', sys_context('USERENV', 'CON_ID')) NAME_COL_PLUS_PDB_CONTAINERID from sys.dual", &())?;
         Ok(String::new())
     }
 
@@ -179,7 +179,7 @@ impl SqlPlus {
         self.show_databases(
             "SHOW PDBS",
             "SELECT CON_ID NAME_COL_PLUS_PDB_CON_ID, NAME NAME_COL_PLUS_PDB_NAME, OPEN_MODE NAME_COL_PLUS_PDB_OPEN_MODE, \
-             RESTRICTED NAME_COL_PLUS_PDB_RESTRICTED FROM V$PDBS",
+             RESTRICTED NAME_COL_PLUS_PDB_RESTRICTED from V$PDBS",
         )
     }
 
@@ -191,7 +191,7 @@ impl SqlPlus {
              NAME NAME_COL_PDBD_NAME, APPLICATION_ROOT NAME_COL_PDB_APP_ROOT, APPLICATION_PDB NAME_COL_PDB_APP_PDB, \
              APPLICATION_SEED NAME_COL_PDB_APP_SEED, APPLICATION_ROOT_CLONE NAME_COL_PDB_APP_ROOT_CLONE, \
              PROXY_PDB NAME_COL_PDB_PROXY_PDB, OPEN_MODE NAME_COL_PLUS_PDB_OPEN_MODE, \
-             RESTRICTED NAME_COL_PDBD_RESTRICTED FROM V$PDBS",
+             RESTRICTED NAME_COL_PDBD_RESTRICTED from V$PDBS",
         )
     }
 
@@ -219,6 +219,7 @@ impl SqlPlus {
             Ok(None) => Err(unavailable().into()),
             Err(error) => {
                 self.show_error(&error, "");
+                self.show_sql_id();
                 Err(unavailable().into())
             }
         }

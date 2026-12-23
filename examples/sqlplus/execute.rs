@@ -6,7 +6,7 @@ use crate::message::{sp2, Failure, Outcome};
 use crate::report::Report;
 use crate::settings::{AutoCommit, OutputFormat};
 use oraclient::statement::Named;
-use oraclient::{sql::Kind, Bind, Dir, Error, Rows, SqlType, Value};
+use oraclient::{sql::Kind, Bind, Dir, Error, Params, Rows, SqlType, Value};
 use std::time::Instant;
 
 impl SqlPlus {
@@ -35,7 +35,7 @@ impl SqlPlus {
     /// `EXECUTE statement`
     pub fn execute_call(&mut self, args: &str) -> Outcome {
         self.connected("EXECUTE")?;
-        let call = args.trim();
+        let call = args.trim_start();
         if call.is_empty() {
             return Err(Failure::Usage("Usage: EXEC[UTE] statement".into()));
         }
@@ -60,29 +60,38 @@ impl SqlPlus {
         }
     }
 
+    /// Executes a statement of SQL*Plus itself that only has an identifier to show.
+    pub fn run_identified(&mut self, sql: &str, parameters: &impl Params) -> Outcome {
+        let Some(s) = &self.session else { return Ok(()) };
+        let mut statement = s.connection.prepare(sql);
+        statement.execute(parameters)?;
+        self.note_sql_id(statement.sql_id());
+        self.show_sql_id();
+        Ok(())
+    }
+
     fn execute_statement(&mut self, sql: &str) -> Outcome {
         self.check_statement(sql)?;
         let start = Instant::now();
         let _running = self.session.as_ref().map(|s| self.interrupt.cancels(&s.connection));
         let result = match statement(sql.trim_start()) {
-            Some(Language::XQuery) => self.xquery(sql),
-            _ => self.execute_with_binds(sql),
+            Some(Language::XQuery) => self.xquery(sql).map(|()| self.show_elapsed(start)),
+            _ => self.execute_with_binds(sql, start),
         };
         match result {
             Err(Failure::Database { error, .. }) => Err(Failure::Database { error, sql: sql.to_string() }),
             Err(f) => Err(f),
             Ok(()) => {
                 self.sqlcode = 0;
-                self.show_elapsed(start);
                 Ok(())
             }
         }
     }
 
-    fn execute_with_binds(&mut self, sql: &str) -> Outcome {
+    fn execute_with_binds(&mut self, sql: &str, start: Instant) -> Outcome {
         let trace = self.settings.autotrace;
         let session = self.session.as_ref().expect("the caller checked the connection");
-        let mut prepared = session.connection.prepare(sql.trim_end_matches('\n'));
+        let mut prepared = session.connection.prepare(sql);
         // Like the original: usually one row with the execution, and then at least two at a time.
         prepared
             .prefetch(self.settings.row_prefetch)
@@ -103,6 +112,7 @@ impl SqlPlus {
             if !explain_only {
                 let rows = prepared.query(&parameters)?;
                 let count = self.show_rows(rows, trace.trace_only)?;
+                self.note_sql_id(prepared.sql_id());
                 if let Some(s) = &mut snapshot {
                     self.end_statistics(s, count)?;
                 }
@@ -111,17 +121,19 @@ impl SqlPlus {
             }
         } else {
             let executed = prepared.execute(&parameters)?;
+            self.note_sql_id(prepared.sql_id());
             self.binds.assign(&names, &executed);
             if let Some(s) = &mut snapshot {
                 self.end_statistics(s, executed.rows)?;
             }
-            for cursor in &executed.results {
-                let count = self.show_rows(cursor.rows(), false)?;
-                self.row_count(count);
-            }
             self.show_server_output()?;
             self.done(sql, executed.rows, executed.compiled_with_errors);
             self.commit_automatically(kind)?;
+            for (i, cursor) in executed.results.iter().enumerate() {
+                self.out.message(&format!("ResultSet #{}", i + 1));
+                let count = self.show_rows(cursor.rows(), false)?;
+                self.row_count(count);
+            }
             if is_block && self.settings.autoprint {
                 self.auto_print(&names)?;
             }
@@ -130,7 +142,8 @@ impl SqlPlus {
                 self.refresh_nls();
             }
         }
-        self.show_sql_id(prepared.sql_id());
+        self.show_sql_id();
+        self.show_elapsed(start);
         if trace.explain && matches!(kind, Kind::Query | Kind::Dml) {
             self.show_plan(sql)?;
         }
@@ -235,10 +248,10 @@ impl SqlPlus {
     pub fn enable_server_output(&mut self) -> Outcome {
         let output = self.settings.server_output;
         if !output.on {
-            return self.run_quietly("BEGIN DBMS_OUTPUT.DISABLE; END;");
+            return self.run_identified("BEGIN DBMS_OUTPUT.DISABLE; END;", &());
         }
         let size = output.size.map_or_else(|| "NULL".into(), |n| n.to_string());
-        self.run_quietly(&format!("BEGIN DBMS_OUTPUT.ENABLE({size}); END;"))
+        self.run_identified(&format!("BEGIN DBMS_OUTPUT.ENABLE({size}); END;"), &())
     }
 
     /// Prints what blocks and triggers wrote with `DBMS_OUTPUT`.
@@ -284,6 +297,8 @@ impl SqlPlus {
     /// Prints a database error. For a statement, the line with the error comes first.
     pub fn show_error(&mut self, error: &Error, sql: &str) {
         let text = match error {
+            // The library also says where nobody listens.
+            Error::Net { code: 12541, .. } => "ORA-12541: TNS:no listener".into(),
             Error::Net { code, message } if *code != 0 => format!("ORA-{code:05}: {message}"),
             _ => error.to_string(),
         };

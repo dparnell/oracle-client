@@ -79,6 +79,17 @@ impl<'a> Words<'a> {
         Ok(Some(Word { text, raw: &s[..length], quoted }))
     }
 
+    /// The next word where names are expected. Like the original, this also finds a name in front of something that is
+    /// not a letter, as in `LINESIZE70`: the rest is then a word of its own. Quotes have no meaning here.
+    pub fn next_name(&mut self, is_name: impl Fn(&str) -> bool) -> Option<&'a str> {
+        let s = self.rest;
+        let end = s.find(char::is_whitespace).unwrap_or(s.len());
+        let letters = s.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(s.len());
+        let end = if !is_name(&s[..end]) && is_name(&s[..letters]) { letters } else { end };
+        self.rest = s[end..].trim_start();
+        Some(&s[..end]).filter(|name| !name.is_empty())
+    }
+
     /// The next word where a text is expected.
     pub fn next_text(&mut self) -> Result<Option<Word<'a>>, Message> {
         let lenient = std::mem::take(&mut self.lenient);
@@ -159,5 +170,12 @@ mod tests {
         assert_eq!(w.next().unwrap().unwrap().text, "d");
         assert_eq!(w.next().unwrap(), None);
         assert!(Words::new("'open").next().is_err());
+    }
+
+    #[test]
+    fn names_end_before_other_characters() {
+        let mut w = Words::new("con_id lines70 pages_x 'lines' x5");
+        let names: Vec<_> = std::iter::from_fn(|| w.next_name(|n| ["con_id", "con", "lines", "pages"].contains(&n))).collect();
+        assert_eq!(names, ["con_id", "lines", "70", "pages", "_x", "'lines'", "x5"]);
     }
 }

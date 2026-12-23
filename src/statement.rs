@@ -384,7 +384,7 @@ impl Statement {
             let mut size = col.iter().filter_map(|b| b.size).max().unwrap_or(0);
             let mut longest = 0;
             for b in col {
-                let mut v = b.value;
+                let mut v = if let Value::Xml(x) = b.value { x.content } else { b.value };
                 if let (Value::Json(j), true) = (&v, ty != SqlType::Json) {
                     v = if matches!(ty, SqlType::Blob | SqlType::Raw) { Value::Bytes(j.to_string().into_bytes()) } else { Value::Text(conn.json_text(j)) };
                 }

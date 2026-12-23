@@ -43,7 +43,6 @@ const NEWER: &[&str] = &[
     "markup CSV ",
     "rowlimit ",
     "rowprefetch ",
-    "statementcache is ",
 ];
 
 /// Ranges that later releases extended, with the present ones.
@@ -65,7 +64,9 @@ fn compare(commands: &'static str, expected: &str) {
     for (old, new) in EXTENDED {
         expected = expected.replace(old, new);
     }
-    let output = run(commands);
+    // This newer setting cannot be shown without a connection.
+    const NOT_SHOWN: &str = "SP2-0640: Not connected\nSP2-0641: \"SHOW STATEMENTCACHE\" requires connection to server\n";
+    let output = run(commands).replace(NOT_SHOWN, "");
     let output: Vec<&str> = output.lines().filter(|line| !is_newer(line)).collect();
     for (i, (ours, theirs)) in output.iter().copied().zip(expected.lines()).enumerate() {
         assert_eq!(ours, theirs, "line {}", i + 1);

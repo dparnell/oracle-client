@@ -61,8 +61,7 @@ impl Markup {
     /// Mistakes among the options are printed at once; the failure returned then has no text.
     pub fn parse(&mut self, words: &mut Words, usage: &MarkupUsage, out: &mut Output) -> Outcome {
         if words.accept(Keyword("csv", 0)) {
-            self.csv = self.csv.parse(words, usage.csv)?;
-            return Ok(());
+            return self.csv.parse(words, usage.csv, out);
         }
         let usage = usage.html;
         if words.is_empty() {
@@ -161,7 +160,7 @@ impl Markup {
 pub(super) fn set_markup(app: &mut SqlPlus, words: &mut Words) -> Outcome {
     const HTML: &str = "Usage: SET MARKUP HTML [ON|OFF] [HEAD text] [BODY text]\n [TABLE text] [ENTMAP {ON|OFF}] [SPOOL {ON|OFF}] [PRE[FORMAT] {ON|OFF}]";
     const CSV: &str =
-        "Usage: SET MARKUP [HTML html_options|CSV csv_options]\nSee SQL*Plus User's Guide for detailed HTML and CSV options.";
+        "Usage: SET MARKUP [HTML htlm_options|CSV csv_options]\nSee SQL*Plus User's Guide for detailed HTML and CSV options.";
     let is_csv = words.peek().is_some_and(|w| w.is(Keyword("csv", 0)));
     app.settings.markup.parse(words, &MarkupUsage { html: HTML, csv: CSV }, &mut app.out)?;
     if is_csv {
@@ -200,41 +199,65 @@ impl std::fmt::Display for Csv {
 }
 
 impl Csv {
-    /// Reads `ON | OFF [DELIMITER character] [QUOTE ON | OFF]`. `OFF` also restores the other options.
-    fn parse(self, words: &mut Words, usage: &str) -> Outcome<Csv> {
+    /// Reads `ON | OFF [DELIMITER character] [QUOTE ON | OFF]`. `OFF` also restores the other options. Those in front of
+    /// a mistake are in effect.
+    fn parse(&mut self, words: &mut Words, usage: &str, out: &mut Output) -> Outcome {
         const DELIMITER: Keyword = Keyword("delimiter", 5);
         const QUOTE: Keyword = Keyword("quote", 0);
         let invalid = || sp2!(306, "Invalid option.");
-        let mut csv = match words.next()? {
+        let on = match words.next()? {
             None => return Err(missing("csv", usage)),
-            Some(w) if w.is(ON) => Csv { on: true, ..self },
-            Some(w) if w.is(OFF) => Csv::default(),
+            Some(w) if w.is(ON) => true,
+            Some(w) if w.is(OFF) => false,
             Some(w) if w.is(DELIMITER) || w.is(QUOTE) => {
                 return Err(sp2!(1659, "CSV option is not specified or missing.").into());
             }
             Some(_) => return Err(invalid().into()),
         };
+        let mut csv = if on { *self } else { Csv::default() };
         while let Some(w) = words.next()? {
             if w.is(DELIMITER) {
-                let text = words.next_text()?.ok_or_else(invalid)?.text;
+                let text = match words.next_text() {
+                    Ok(w) => w.ok_or_else(invalid)?.text,
+                    // A string without its closing quote is a mistake of its own.
+                    Err(message) => {
+                        out.mistake(&message);
+                        String::new()
+                    }
+                };
                 let mut characters = text.chars();
                 csv.delimiter = match (characters.next(), characters.next()) {
                     (Some(c), None) => c,
                     _ => return Err(sp2!(1660, "Invalid option. Only a single character be specified.").into()),
                 };
+                self.delimiter = csv.delimiter;
             } else if w.is(QUOTE) {
                 csv.quote = switch("", words).map_err(|_| invalid())?;
+                self.quote = csv.quote;
             } else {
                 return Err(invalid().into());
             }
         }
-        Ok(csv)
+        if !on {
+            csv.delimiter = Csv::default().delimiter;
+        }
+        *self = Csv { on, ..csv };
+        Ok(())
     }
 
     /// A text as one value. Quotes in it are doubled.
     pub fn text(&self, text: &str) -> String {
         if self.quote {
-            format!("\"{}\"", text.replace('"', "\"\""))
+            self.quoted(&text.replace('"', "\"\""))
+        } else {
+            text.to_string()
+        }
+    }
+
+    /// A text between quotes, if there are to be any. Headings do not get more, whatever they contain.
+    pub fn quoted(&self, text: &str) -> String {
+        if self.quote {
+            format!("\"{text}\"")
         } else {
             text.to_string()
         }
@@ -252,7 +275,10 @@ mod tests {
 
     #[test]
     fn csv_options() {
-        let parse = |s: &str| Csv { delimiter: '|', ..Csv::default() }.parse(&mut Words::lenient(s), "usage");
+        let parse = |s: &str| {
+            let mut csv = Csv { delimiter: '|', ..Csv::default() };
+            csv.parse(&mut Words::lenient(s), "usage", &mut Output::new(Box::new(std::io::sink()))).map(|()| csv)
+        };
         assert_eq!(parse("on").unwrap().to_string(), "CSV ON DELIMITER | QUOTE ON");
         assert_eq!(parse("off").unwrap(), Csv::default());
         assert_eq!(parse("on quote off delimiter ' '").unwrap(), Csv { on: true, delimiter: ' ', quote: false });

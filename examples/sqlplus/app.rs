@@ -59,6 +59,8 @@ pub struct SqlPlus {
     pub command: String,
     /// The last object created with compilation errors, as `TYPE NAME`.
     pub last_compiled: Option<String>,
+    /// Identifier of the statement executed last, while `SET FEEDBACK ... SQL_ID` is on.
+    pub last_sql_id: Option<String>,
     /// Commands separated by `SET CMDSEP` that are still to be executed.
     pending: VecDeque<String>,
     pub history: History,
@@ -98,6 +100,7 @@ impl SqlPlus {
             silent: false,
             exit: None,
             last_compiled: None,
+            last_sql_id: None,
             pending: VecDeque::new(),
             history: History::default(),
             replay: None,

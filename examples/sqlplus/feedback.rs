@@ -178,12 +178,29 @@ impl SqlPlus {
         }
     }
 
-    /// Shows how the server identifies the statement that was executed, for `SET FEEDBACK ... SQL_ID`. Servers before
-    /// 12.2 do not tell.
-    pub fn show_sql_id(&mut self, id: Option<String>) {
+    /// Turns the display of statement identifiers on or off, as `SET FEEDBACK ... SQL_ID` says.
+    pub fn track_sql_id(&mut self, on: bool) {
+        if !on {
+            self.defines.remove(SQL_ID);
+            self.last_sql_id = None;
+        } else if self.defines.get(SQL_ID).is_none() {
+            self.defines.set_text(SQL_ID, String::new());
+        }
+    }
+
+    /// Remembers how the server identifies a statement that was executed. Servers before 12.2 do not tell.
+    pub fn note_sql_id(&mut self, id: Option<String>) {
         if let Some(id) = id.filter(|_| self.settings.feedback.sql_id) {
+            self.defines.set_text(SQL_ID, id.clone());
+            self.last_sql_id = Some(id);
+        }
+    }
+
+    /// Shows how the server identifies the statement executed last. That may not be the one the user sees, but one that
+    /// SQL*Plus executed for a report.
+    pub fn show_sql_id(&mut self) {
+        if let Some(id) = &self.last_sql_id {
             self.out.markup(&format!("SQL_ID: {id}"));
-            self.defines.set_text(SQL_ID, id);
         }
     }
 
@@ -256,13 +273,17 @@ impl SqlPlus {
         let owner = owner.map(fold);
         let parameters = (fold(name), owner);
         let connection = self.connected("SHOW ERRORS")?.connection.clone();
-        if connection.query_row(&sql, &parameters)?.is_none() {
+        let mut statement = connection.prepare(&sql);
+        let exist = statement.query(&parameters)?.next_row()?.is_some();
+        self.note_sql_id(statement.sql_id());
+        if exist {
+            self.out.put_text(&format!("Errors for {kind} {}:", full_name.to_uppercase()));
+            self.show_all_rows(statement.query(&parameters)?)?;
+            self.show_sql_id();
+        } else {
+            self.show_sql_id();
             self.out.message("No errors.");
-            self.out.end_command();
-            return Ok(());
         }
-        self.out.put_text(&format!("Errors for {kind} {}:", full_name.to_uppercase()));
-        self.show_all_rows(connection.query(&sql, &parameters)?)?;
         self.out.end_command();
         Ok(())
     }

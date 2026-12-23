@@ -200,7 +200,7 @@ be executed again and again. The connection also keeps the cursors of the last `
 | cursor | `Cursor` |
 | BOOLEAN (PL/SQL, 12.1) | `bool` |
 | JSON, or text with JSON | [`Json`](#json) |
-| XMLTYPE | `String` |
+| XMLTYPE | `String`; `Xml` as `Value`, with a flag for what SQL/XML functions made |
 | anything | `Value` |
 
 A conversion that would lose information, for example 1.5 to `i32`, is an error. Oracle does not distinguish empty strings from null.

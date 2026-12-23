@@ -4,7 +4,7 @@ use crate::columns::Wrap;
 use crate::format::{format_number, general_float, general_number, Format};
 use crate::message::Outcome;
 use crate::report::{wrap_characters, wrap_words};
-use oraclient::{Column, Connection, IntervalDS, Object, SqlType, Timestamp, TypeKind, Value, Zone};
+use oraclient::{Column, Connection, IntervalDS, Object, SqlType, Timestamp, TypeKind, Value, Xml, Zone};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone)]
@@ -136,7 +136,6 @@ impl SqlPlus {
             Value::Null => String::new(),
             Value::Text(t) => match c.ty {
                 SqlType::Long => t.chars().take(long as usize).collect(),
-                _ if c.type_name == XML => self.indent_xml(t.clone()).chars().take(long as usize).collect(),
                 _ => t.clone(),
             },
             Value::Bytes(b) => match c.ty {
@@ -161,9 +160,6 @@ impl SqlPlus {
                 let (directory, file) = lob.file_name()?;
                 format!("bfilename('{directory}', '{file}')")
             }
-            Value::Lob(lob) if c.type_name == XML => {
-                self.indent_xml(lob.read_text(0, lob.len()?)?).chars().take(long as usize).collect()
-            }
             Value::Lob(lob) if lob.is_text() => lob.read_text(offset.saturating_sub(1), long)?,
             Value::Lob(lob) => hex(&lob.read(offset.saturating_sub(1), long)?),
             Value::Object(o) => self.object_text(o, c)?,
@@ -173,6 +169,7 @@ impl SqlPlus {
             }
             Value::Ref(b) => hex(b),
             Value::Boolean(b) => if *b { "TRUE" } else { "FALSE" }.into(),
+            Value::Xml(xml) => self.xml_text(xml)?.chars().take(long as usize).collect(),
             Value::Json(j) => self.settings.json_print.text(j).chars().take(long as usize).collect(),
             Value::Cursor(_) => String::new(),
         })
@@ -190,13 +187,17 @@ impl SqlPlus {
         Ok(format!("{}({})", ty.name, parts.join(", ")))
     }
 
-    /// Puts nested XML elements on lines of their own, which the server can do since 11.1. Fragments stay as they are.
-    fn indent_xml(&self, text: String) -> String {
+    /// The text of XML, with nested elements on lines of their own unless SQL functions composed it. Servers before 11.1
+    /// cannot do that.
+    fn xml_text(&self, xml: &Xml) -> Outcome<String> {
         const SQL: &str = "select xmlserialize(document xmltype(:1) as clob indent size = 2) from dual";
-        let nested = text.matches('<').count() > 2;
-        let session = self.session.as_ref().filter(|s| nested && s.connection.server_version() >= [11, 0, 0, 0, 0]);
-        let indented = session.and_then(|s| s.connection.query_row(SQL, &(text.as_str(),)).ok()).flatten();
-        indented.and_then(|row| row.get(0).ok()).map_or(text, |t: String| t.trim_end().to_string() + "\n")
+        let text: String = xml.content.get()?;
+        let session = self.session.as_ref().filter(|s| s.connection.server_version() >= [11, 0, 0, 0, 0]);
+        let Some(session) = session.filter(|_| !xml.generated) else { return Ok(text) };
+        let nested = text.matches('<').count() > 2 || text.contains("></");
+        let indented = if nested { session.connection.query_row(SQL, &(text.as_str(),)).ok().flatten() } else { None };
+        let text = indented.and_then(|row| row.get(0).ok()).unwrap_or(text);
+        Ok(text.trim_end().to_string() + "\n")
     }
 
     /// An attribute or element, in the format of its `ATTRIBUTE` definition.

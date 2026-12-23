@@ -78,7 +78,7 @@ impl SqlPlus {
     /// Shows how long a statement took, with `SET TIMING ON`.
     pub fn show_elapsed(&mut self, start: Instant) {
         if self.settings.timing {
-            self.out.message(&elapsed(start.elapsed()));
+            self.out.markup(&elapsed(start.elapsed()));
         }
     }
 

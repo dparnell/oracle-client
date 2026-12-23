@@ -27,8 +27,8 @@ pub struct History {
     entries: VecDeque<String>,
     /// Number of commands that are kept; zero for none.
     size: usize,
-    /// Position of the entry that was typed or executed last.
-    current: usize,
+    /// Position of the entry that was typed, chosen or asked for last. It may not exist.
+    current: Option<usize>,
     next: Next,
 }
 
@@ -80,14 +80,16 @@ impl History {
             self.entries.pop_front();
         }
         self.entries.push_back(entry);
-        self.current = self.entries.len() - 1;
+        self.select_last();
     }
 
     fn delete(&mut self, position: usize) {
         self.entries.remove(position);
-        if position < self.current || self.current == self.entries.len() {
-            self.current = self.current.saturating_sub(1);
-        }
+        self.select_last();
+    }
+
+    fn select_last(&mut self) {
+        self.current = self.entries.len().checked_sub(1);
     }
 
     /// The numbered entries. An asterisk marks the current one.
@@ -95,7 +97,7 @@ impl History {
         let mut out = String::new();
         for (i, entry) in self.entries.iter().enumerate() {
             let number = i + 1;
-            out += &if i == self.current { format!("*{number:2}") } else { format!("{number:3}") };
+            out += &if Some(i) == self.current { format!("*{number:2}") } else { format!("{number:3}") };
             out += "  ";
             out += &entry.trim_end().replace('\n', "\n     ");
             out.push('\n');
@@ -112,7 +114,7 @@ enum Action {
 }
 
 impl SqlPlus {
-    /// `HISTORY [[n] {RUN | EDIT | DELETE}]` and `HISTORY CLEAR`
+    /// `HISTORY [[n] {RUN | EDIT | DELETE}]`, `HISTORY LIST` and `HISTORY CLEAR`
     pub fn history(&mut self, args: &str) -> Outcome {
         const ACTIONS: &[(Keyword, Action)] =
             &[(Keyword("run", 1), Action::Run), (Keyword("edit", 1), Action::Edit), (Keyword("delete", 1), Action::Delete)];
@@ -133,21 +135,29 @@ impl SqlPlus {
         if !words.is_empty() {
             return Err(wrong().into());
         }
-        if number.is_none() && word.is(Keyword("clear", 2)) {
+        if number.is_none() && word.is(Keyword("clear", 0)) {
             self.history.entries.clear();
             return Ok(());
         }
-        let action = lookup(ACTIONS, &word.text).ok_or_else(wrong)?;
-        let position = match number {
-            None => self.history.current,
-            Some(0) => return Err(sp2!(887, "History size specified is non numeric or outside the range").into()),
-            Some(n) => n - 1,
-        };
-        let entry = self.history.entries.get(position).ok_or_else(|| sp2!(1645, "Entry is not found in the History list."))?;
+        if number.is_none() && word.is(Keyword("list", 0)) {
+            self.out.message(&self.history.list());
+            return Ok(());
+        }
+        let action = lookup(ACTIONS, &word.text);
+        if let Some(n) = number {
+            action.ok_or_else(wrong)?;
+            self.history.current = n.checked_sub(1);
+        }
+        if number == Some(0) {
+            return Err(sp2!(887, "History size specified is non numeric or outside the range").into());
+        }
+        let missing = || sp2!(1645, "Entry is not found in the History list.");
+        let position = self.history.current.ok_or_else(missing)?;
+        let entry = self.history.entries.get(position).ok_or_else(missing)?;
+        let action = action.ok_or_else(wrong)?;
         match action {
             Action::Run => {
                 self.replay = Some(entry.lines().map(str::to_string).collect());
-                self.history.current = position;
             }
             Action::Edit => {
                 let entry = entry.clone();
@@ -189,7 +199,8 @@ mod tests {
 
     #[test]
     fn commands_are_kept() {
-        let text = typed("set history on\nshow history\nremark x\n-- y\nconnect /\n\nprompt a -\nb\nhistory\nlist\nhistory\n");
+        let text =
+            typed("set history on\nshow history\n-- y\nconnect /\n\nremark x\nprompt a -\nb\nhistory\nlist\nhistory list\n");
         assert!(text.contains("  1  show history\n* 2  prompt a -\n     b\n\n"), "{text}");
         assert!(text.ends_with("  2  prompt a -\n     b\n* 3  list\n\n"), "{text}");
     }
@@ -222,10 +233,24 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_entry_is_remembered() {
+        let text = typed("set history on\nprompt a\nhistory 9 run\nhistory run\nhistory x\nhistory\nprompt b\nhistory run");
+        let missing = "SP2-1645: Entry is not found in the History list.\n";
+        assert_eq!(text, format!("a\n{missing}{missing}{missing}  1  prompt a\n\nb\nb\n"));
+    }
+
+    #[test]
     fn mistakes_are_reported() {
-        for (command, code) in
-            [("1", "0306"), ("x", "1655"), ("1 x", "1655"), ("run 1", "1655"), ("9 run", "1645"), ("0 run", "0887")]
-        {
+        for (command, code) in [
+            ("1", "0306"),
+            ("x", "1655"),
+            ("1 x", "1655"),
+            ("run 1", "1655"),
+            ("cl", "1655"),
+            ("l", "1655"),
+            ("9 run", "1645"),
+            ("0 run", "0887"),
+        ] {
             let commands: &'static str = Box::leak(format!("set history on\nprompt\nhistory {command}").into_boxed_str());
             assert!(typed(commands).contains(&format!("SP2-{code}")), "{command}");
         }

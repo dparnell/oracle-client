@@ -8,7 +8,7 @@ mod markup;
 
 use crate::app::SqlPlus;
 use crate::json::JsonPrint;
-use crate::lexer::{excerpt, Keyword, Words};
+use crate::lexer::{excerpt, lookup, Keyword, Words};
 use crate::message::{sp2, Failure, Outcome};
 use std::ops::RangeInclusive;
 
@@ -465,7 +465,10 @@ static SETTINGS: &[Setting] = {
             10,
             custom(
                 set_statementcache,
-                |app| Ok(format!("statementcache is {}", app.settings.statement_cache)),
+                |app| {
+                    app.connected("SHOW STATEMENTCACHE")?;
+                    Ok(format!("statementcache is {}", app.settings.statement_cache))
+                },
                 |s| format!("set statementcache {}", s.statement_cache),
             ),
         ),
@@ -502,7 +505,6 @@ static SETTINGS: &[Setting] = {
         hidden(shown("cloud_identity", 8, SqlPlus::show_cloud_identity)),
         hidden(shown("con_id", 0, SqlPlus::show_container_id)),
         hidden(shown("con_name", 0, SqlPlus::show_container_name)),
-        hidden(shown("edition", 7, SqlPlus::show_edition)),
         hidden(shown("pdbdetails", 6, SqlPlus::show_pluggable_database_details)),
         hidden(shown("pdbs", 0, SqlPlus::show_pluggable_databases)),
         hidden(shown("sga", 3, SqlPlus::show_sga)),
@@ -513,6 +515,33 @@ static SETTINGS: &[Setting] = {
 
 fn find(word: &str) -> Option<&'static Setting> {
     SETTINGS.iter().find(|s| s.name.matches(word))
+}
+
+fn can_be_set(word: &str) -> bool {
+    find(word).is_some_and(|s| !matches!(&s.kind, Kind::Custom(c) if c.set.is_none()))
+}
+
+/// What `SHOW` prints apart from settings. Most of these have arguments.
+#[derive(Debug, Clone, Copy)]
+enum Report {
+    All,
+    Edition,
+    Errors,
+    Parameters,
+    RecycleBin,
+    ServerParameters,
+}
+
+fn find_report(word: &str) -> Option<Report> {
+    const REPORTS: &[(Keyword, Report)] = &[
+        (Keyword("all", 0), Report::All),
+        (Keyword("edition", 7), Report::Edition),
+        (Keyword("errors", 3), Report::Errors),
+        (Keyword("parameters", 9), Report::Parameters),
+        (Keyword("recyclebin", 5), Report::RecycleBin),
+        (Keyword("spparameters", 11), Report::ServerParameters),
+    ];
+    lookup(REPORTS, word)
 }
 
 pub fn on_off(on: bool) -> &'static str {
@@ -539,7 +568,12 @@ pub fn switch(name: &str, words: &mut Words) -> Outcome<bool> {
 fn number(name: &str, words: &mut Words, range: &RangeInclusive<u32>) -> Outcome<u32> {
     let Some(w) = words.next()? else { return in_range(name, 0, range) };
     // Larger numbers than these do not fit the original's variables.
-    let n = w.text.parse::<i64>().ok().filter(|n| i32::try_from(*n).is_ok() || (0..=u32::MAX as i64).contains(n));
+    let n = w
+        .text
+        .parse::<i64>()
+        .ok()
+        .filter(|_| !w.quoted)
+        .filter(|n| i32::try_from(*n).is_ok() || (0..=u32::MAX as i64).contains(n));
     in_range(name, n.ok_or_else(|| sp2!(268, "{name} option not a valid number"))?, range)
 }
 
@@ -640,10 +674,8 @@ impl SqlPlus {
         if words.is_empty() {
             return Err(sp2!(545, "SET command requires an argument.").into());
         }
-        while let Some(w) = words.next()? {
-            let setting = find(&w.text)
-                .filter(|s| !matches!(&s.kind, Kind::Custom(c) if c.set.is_none()))
-                .ok_or_else(|| unknown(&w.text))?;
+        while let Some(name) = words.next_name(can_be_set) {
+            let setting = find(name).filter(|_| can_be_set(name)).ok_or_else(|| unknown(name))?;
             let announced = self.announces(setting);
             let before = if announced && self.settings.show_mode.before() { setting.show(self).ok() } else { None };
             setting.set(self, &mut words)?;
@@ -669,38 +701,52 @@ impl SqlPlus {
     /// `SHOW variable [variable ...]`
     pub fn show(&mut self, args: &str) -> Outcome {
         let mut words = Words::new(args);
-        while let Some(w) = words.next()? {
-            if w.is(Keyword("all", 0)) {
-                self.show_all()?;
-            } else if w.is(Keyword("errors", 3)) {
-                self.show_errors(std::mem::replace(&mut words, Words::new("")).rest())?;
-            } else if w.is(Keyword("parameters", 9)) {
-                self.show_parameters(words.next()?.map(|w| w.text))?;
-            } else if w.is(Keyword("spparameters", 11)) {
-                self.show_server_parameters(words.next()?.map(|w| w.text))?;
-            } else if w.is(Keyword("recyclebin", 5)) {
-                self.show_recycle_bin(words.next()?.map(|w| w.text))?;
-            } else {
-                let setting = find(&w.text);
-                match setting.map(|s| s.show(self)) {
-                    // An empty text is that of a report which was printed.
-                    Some(text) => match text? {
-                        t if t.is_empty() => {}
-                        t => self.out.message(&t),
-                    },
-                    None => self.report(sp2!(158, "unknown SHOW option \"{}\"", w.text).into()),
-                }
+        while let Some(name) = words.next_name(|n| find_report(n).is_some() || find(n).is_some()) {
+            let shown = match find_report(name) {
+                Some(report) => self.show_report(report, &mut words),
+                None => match find(name) {
+                    Some(setting) => self.show_setting(setting),
+                    None => Err(sp2!(158, "unknown SHOW option \"{name}\"").into()),
+                },
+            };
+            // The other options are shown nevertheless.
+            if let Err(failure) = shown {
+                self.report(failure);
             }
         }
         Ok(())
     }
 
-    fn show_all(&mut self) -> Outcome {
-        for s in SETTINGS.iter().filter(|s| s.listed) {
-            let text = s.show(self)?;
+    fn show_setting(&mut self, setting: &Setting) -> Outcome {
+        let text = setting.show(self)?;
+        // An empty text is that of a report which was printed.
+        if !text.is_empty() {
             self.out.message(&text);
         }
         Ok(())
+    }
+
+    fn show_report(&mut self, report: Report, words: &mut Words) -> Outcome {
+        let mut rest = || std::mem::replace(words, Words::new(""));
+        match report {
+            Report::All => {
+                for setting in SETTINGS.iter().filter(|s| s.listed) {
+                    if let Err(failure) = self.show_setting(setting) {
+                        self.report(failure);
+                    }
+                }
+                Ok(())
+            }
+            Report::Errors => self.show_errors(rest().rest()),
+            // Only the first word counts.
+            Report::Parameters => self.show_parameters(rest().next()?.map(|w| w.text)),
+            Report::ServerParameters => self.show_server_parameters(rest().next()?.map(|w| w.text)),
+            Report::Edition => {
+                rest();
+                self.show_edition()
+            }
+            Report::RecycleBin => self.show_recycle_bin(words.next()?.map(|w| w.text)),
+        }
     }
 
     /// The commands that restore the current settings, for `STORE SET`.

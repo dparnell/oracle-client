@@ -1,7 +1,8 @@
 //! `SET AUTOTRACE`: execution plans and statistics of statements.
 use crate::app::SqlPlus;
 use crate::message::{sp2, Failure, Outcome};
-use crate::settings::{AutoTrace, Flagger};
+use crate::report::wrap_characters;
+use crate::settings::{AutoTrace, Flagger, RecordSeparator};
 use oraclient::Connection;
 
 /// The statistics that are shown, in order.
@@ -131,27 +132,29 @@ impl SqlPlus {
             self.out.markup("<p>");
         }
         self.out.message(text);
-        self.out.message(RULE);
+        self.out.message(&RULE[..RULE.len().min(self.settings.line_size as usize)]);
     }
 
     /// Prints the execution plan of a statement.
     pub fn show_plan(&mut self, sql: &str) -> Outcome {
+        // The original also sends the character that ends its texts, as the statement's identifier shows.
+        const CLEAR: &str = "DELETE FROM PLAN_TABLE WHERE STATEMENT_ID=:1\0";
+        const PLAN: &str = "SELECT PLAN_TABLE_OUTPUT FROM TABLE(DBMS_XPLAN.DISPLAY('PLAN_TABLE', :1))\0";
         let Some(s) = &self.session else { return Ok(()) };
-        let c = &s.connection;
+        let c = s.connection.clone();
         // Plans of statements with unknown binds are those the optimizer guesses.
         let id: i64 =
             c.query_row("SELECT USERENV('SESSIONID') FROM DUAL", &())?.map(|r| r.get(0)).transpose()?.unwrap_or_default();
         let id = format!("PLUS{id}");
-        let clear = format!("DELETE FROM PLAN_TABLE WHERE STATEMENT_ID='{id}'");
-        c.execute(&clear, &())?;
-        c.execute(&format!("EXPLAIN PLAN SET STATEMENT_ID='{id}' FOR {sql}"), &())?;
-        let modern = c.server_version()[0] >= 10;
+        self.run_identified(CLEAR, &(id.as_str(),))?;
+        let mut explain = c.prepare(&format!("EXPLAIN PLAN SET STATEMENT_ID='{id}' FOR {sql}"));
+        explain.execute(&())?;
+        self.note_sql_id(explain.sql_id());
         self.heading("Execution Plan");
-        if modern {
-            let rows = self
-                .connected("SET AUTOTRACE")?
-                .connection
-                .query("SELECT PLAN_TABLE_OUTPUT FROM TABLE(DBMS_XPLAN.DISPLAY('PLAN_TABLE', :1))", &(id,))?;
+        self.show_sql_id();
+        if c.server_version()[0] >= 10 {
+            let mut plan = c.prepare(PLAN);
+            let rows = plan.query(&(id.as_str(),))?;
             let lines: oraclient::Result<Vec<Option<String>>> = rows.map(|row| row?.get(0)).collect();
             let lines: Vec<String> = lines?.into_iter().map(|l| l.unwrap_or_default().trim_end().to_string()).collect();
             let csv = self.settings.markup.csv;
@@ -160,13 +163,35 @@ impl SqlPlus {
                     self.out.markup(&csv.text(if line.is_empty() { " " } else { &line }));
                 }
             } else {
+                let lines: Vec<String> = lines.iter().flat_map(|line| self.plan_line(line)).collect();
                 self.out.preformatted_with_tabs(&lines.join("\n"));
             }
+            self.note_sql_id(plan.sql_id());
+            self.show_sql_id();
         } else {
             self.show_old_plan(&id)?;
         }
         self.out.blank_lines(1);
-        self.run_quietly(&clear)
+        self.run_identified(CLEAR, &(id.as_str(),))
+    }
+
+    /// A line of the plan as a row of a report: if it is wrapped, a record separator follows.
+    fn plan_line(&self, line: &str) -> Vec<String> {
+        let settings = &self.settings;
+        let width = settings.line_size as usize;
+        let mut parts = wrap_characters(line, width);
+        if !settings.wrap {
+            parts.truncate(1);
+        }
+        let separated = match settings.record_separator {
+            RecordSeparator::Off => false,
+            RecordSeparator::Wrapped => parts.len() > 1,
+            RecordSeparator::Each => true,
+        };
+        if separated {
+            parts.push(settings.record_separator_char.unwrap_or(' ').to_string().repeat(width).trim_end().to_string());
+        }
+        parts
     }
 
     /// The plan as a report, for servers before 10.1.

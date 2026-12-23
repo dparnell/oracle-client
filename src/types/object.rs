@@ -1,6 +1,6 @@
 //! User-defined types: objects, collections and opaque types, and their linearised image.
 use super::datetime::ZoneRules;
-use super::value::{localize, scalar_value, scalar_wire, Charsets, FromValue, SqlType, Value};
+use super::value::{localize, scalar_value, scalar_wire, Charsets, FromValue, SqlType, Value, Xml};
 use crate::connection::Connection;
 use crate::error::{Error, Result};
 use crate::lob::Lob;
@@ -18,6 +18,14 @@ const F_COLLECTION: u8 = 0x08;
 const F_NO_PREFIX: u8 = 0x04;
 /// Collection flag: every element is preceded by its index.
 const C_INDEXED: u8 = 0x10;
+
+// Flags of XML.
+const X_LOCATOR: u32 = 0x1;
+const X_TEXT: u32 = 0x4;
+const X_GENERATED: u32 = 0x400;
+const X_HEADER: u32 = 0x1000;
+/// Items of an XQuery sequence have four more bytes.
+const X_SEQUENCE: u32 = 0x10_0000;
 
 /// One attribute of an object type.
 #[derive(Debug, Clone, PartialEq)]
@@ -165,10 +173,18 @@ fn write_image(out: &mut Vec<u8>, o: &Object, cs: Charsets) -> Result<()> {
             }
         }
         TypeKind::XmlType => {
-            let s: String = o.values.first().map_or(Ok(String::new()), Value::get)?;
+            let content = match o.values.first() {
+                Some(Value::Xml(x)) => &x.content,
+                other => other.unwrap_or(&Value::Null),
+            };
+            let (flag, b) = match content {
+                Value::Null => (X_TEXT, vec![]),
+                Value::Lob(l) => (X_LOCATOR, l.locator()),
+                text => (X_TEXT, crate::ttc::charset::encode_text(&String::from_value(text)?, cs.0)?),
+            };
             out.push(1);
-            out.extend_from_slice(&4u32.to_be_bytes());
-            out.extend_from_slice(&crate::ttc::charset::encode_text(&s, cs.0)?);
+            out.extend_from_slice(&flag.to_be_bytes());
+            out.extend_from_slice(&b);
         }
         TypeKind::AnyData => {
             out.truncate(start);
@@ -287,7 +303,7 @@ fn write_member(out: &mut Vec<u8>, v: &Value, ty: &SqlType, cs: Charsets) -> Res
         (Value::Object(o), t) if is_struct(t) => return write_attributes(out, o, cs, 1),
         (Value::Object(o), _) => o.image(cs)?,
         (Value::Lob(l), _) => l.locator(),
-        (Value::Text(s), SqlType::Object(t)) if t.kind == TypeKind::XmlType => t.with_values(vec![s.as_str().into()])?.image(cs)?,
+        (Value::Text(_) | Value::Xml(_), SqlType::Object(t)) if t.kind == TypeKind::XmlType => t.with_values(vec![v.clone()])?.image(cs)?,
         (v, t) => scalar_wire(v, t, cs)?,
     };
     write_length(out, b.len());
@@ -378,17 +394,23 @@ impl<'a> Reader<'a> {
             TypeKind::XmlType => {
                 self.u8()?;
                 let f = self.u32()?;
-                // Fragments, such as the items of an XQuery sequence, have four more bytes.
-                if f & 0x10_0000 != 0 {
+                // Results of XMLPARSE have a header: a magic number, a version, and the length of all of it.
+                if f & X_HEADER != 0 {
+                    let start = self.take(8)?;
+                    let n = u16::from_be_bytes([start[6], start[7]]);
+                    self.take(usize::from(n).saturating_sub(8))?;
+                }
+                if f & X_SEQUENCE != 0 {
                     self.take(4)?;
                 }
-                if f & 4 != 0 {
-                    vec![Value::Text(crate::ttc::charset::decode_text(self.b, self.charsets.0))]
-                } else if f & 1 != 0 {
-                    vec![self.lob(112, 1, self.b.to_vec())]
+                let content = if f & X_TEXT != 0 {
+                    Value::Text(crate::ttc::charset::decode_text(self.b, self.charsets.0))
+                } else if f & X_LOCATOR != 0 {
+                    self.lob(112, 1, self.b.to_vec())
                 } else {
-                    vec![Value::Bytes(whole.to_vec())]
-                }
+                    Value::Bytes(whole.to_vec())
+                };
+                vec![Value::Xml(Box::new(Xml { content, generated: f & X_GENERATED != 0 }))]
             }
             TypeKind::AnyData => vec![self.any()?],
             TypeKind::Opaque => vec![Value::Bytes(whole.to_vec())],
@@ -572,12 +594,15 @@ mod tests {
     fn xml_and_damage() {
         let x = ty("XMLTYPE", TypeKind::XmlType);
         let o = x.with_values(vec!["<a/>".into()]).unwrap();
-        assert_eq!(round(&o), o);
-        // A fragment has a flag for four more bytes before the text.
+        let xml = |content: &str, generated| vec![Value::Xml(Box::new(Xml { content: content.into(), generated }))];
+        assert_eq!(round(&o).values(), xml("<a/>", false));
+        // Some kinds have more bytes before the text.
         let img = o.image((873, 2000, None)).unwrap();
         let at = img.windows(4).position(|w| w == [0, 0, 0, 4]).unwrap();
-        let fragment = [&img[..at], &[0, 0x10, 0, 4, 0, 0, 0, 0], &img[at + 4..]].concat();
-        assert_eq!(Object::from_image(None, &x, &fragment, (873, 2000, None)).unwrap(), o);
+        for head in [&[0, 0x10, 4, 4, 0, 0, 0, 0][..], &[0, 0, 0x14, 4, 0xDE, 0xAD, 0xBE, 0xEF, 0, 1, 0, 10, 7, 7]] {
+            let image = [&img[..at], head, &img[at + 4..]].concat();
+            assert_eq!(Object::from_image(None, &x, &image, (873, 2000, None)).unwrap().values(), xml("<a/>", true));
+        }
         let t = ty("P", attrs(&[("X", SqlType::Number), ("N", SqlType::Varchar)]));
         let img = t.with_values(vec![1.into(), "abc".into()]).unwrap().image((873, 2000, None)).unwrap();
         for n in 0..img.len() {

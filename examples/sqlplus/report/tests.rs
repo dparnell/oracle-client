@@ -72,7 +72,7 @@ fn comma_separated_values() {
     check(
         "set markup csv on\nset pagesize 3\nttitle left T\nbreak on deptno\ncolumn sal format 9,999\ncolumn ename heading 'a \"b\"'",
         "
-\"DEPTNO\",\"a \"\"b\"\"\",\"SAL\"
+\"DEPTNO\",\"a \"b\"\",\"SAL\"
 10,\"CLARK\",\"2,450\"
 10,\"KING\",\"5,000\"
 20,\"SMITH\",\"800\"
@@ -80,8 +80,19 @@ fn comma_separated_values() {
 30,\"MARTIN\",\"1,250\"",
     );
     check(
-        "set markup csv on delimiter ; quote off\nset heading off\ncolumn deptno noprint",
-        "CLARK;2450\nKING;5000\nSMITH;800\nFORD;\nMARTIN;1250",
+        "set markup csv on delimiter ; quote off\nset heading off",
+        "10;CLARK;2450\n10;KING;5000\n20;SMITH;800\n20;FORD;\n30;MARTIN;1250",
+    );
+    // Only the heading of a column with NOPRINT is missing.
+    check(
+        "set markup csv on delimiter |\ncolumn deptno noprint\ncolumn ename noprint",
+        "
+\"\"|\"\"|\"SAL\"
+10|\"CLARK\"|2450
+10|\"KING\"|5000
+20|\"SMITH\"|800
+20|\"FORD\"|
+30|\"MARTIN\"|1250",
     );
 }
 

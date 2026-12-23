@@ -105,9 +105,11 @@ impl SqlPlus {
         }
         let end = args.find(|c| !is_name_character(c)).unwrap_or(args.len());
         let (name, rest) = (&args[..end], args[end..].trim_start());
-        check_name(name)?;
+        if name.is_empty() {
+            check_name(args.split_whitespace().next().unwrap_or_default())?;
+        }
         if rest.is_empty() {
-            let value = self.defines.get(name).ok_or_else(|| sp2!(135, "symbol {name} is UNDEFINED"))?;
+            let value = self.defines.get(name).ok_or_else(|| sp2!(135, "symbol {} is UNDEFINED", name.to_lowercase()))?;
             self.out.message(&Defines::describe(&name.to_uppercase(), value));
             return Ok(());
         }

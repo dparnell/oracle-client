@@ -38,7 +38,7 @@ pub use lob::Lob;
 pub use rpc::ClientInfo;
 pub use statement::{Bind, Column, Cursor, Dir, Executed, Params, Row, Rows, Scroll, Statement, ToBind};
 pub use ttc::codec::{ByteOrder, Encoding, Layout, Representations};
-pub use types::{FromValue, IntervalDS, IntervalYM, Json, Number, Object, ObjectType, Rowid, SqlType, Timestamp, TypeKind, Value, Zone};
+pub use types::{FromValue, IntervalDS, IntervalYM, Json, Number, Object, ObjectType, Rowid, SqlType, Timestamp, TypeKind, Value, Xml, Zone};
 
 /// Compiles the examples in the guide.
 #[cfg(doctest)]

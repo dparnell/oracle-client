@@ -395,8 +395,26 @@ fn xml_values() {
     let items = c.query("select column_value from xmltable('for $i in (1, 2) return <a>{$i}</a>')", &()).unwrap();
     let items: Vec<String> = items.map(|r| r.unwrap().get(0).unwrap()).collect();
     assert_eq!(items, ["<a>1</a>", "<a>2</a>"]);
+    // Each has an image of its own kind.
+    for (sql, generated) in [
+        ("xmlparse(content '<a/>')", true),
+        ("xmlparse(document '<a/>')", false),
+        ("xmltype('<b><a/></b>').extract('/b/a')", true),
+    ] {
+        let row = c.query_row(&format!("select {sql} from dual"), &()).unwrap().unwrap();
+        assert_eq!(row.get::<String>(0).unwrap().trim_end(), "<a/>", "{sql}");
+        assert!(matches!(&row.values()[0], Value::Xml(x) if x.generated == generated), "{sql}: {:?}", row.values());
+    }
     let row = c.query_row("select xmltype('<a><b>1</b></a>') from dual", &()).unwrap().unwrap();
     assert!(row.get::<String>(0).unwrap().replace(['\n', ' '], "").contains("<a><b>1</b></a>"), "{:?}", row.values());
+    // Values can be sent back, whether they are texts or LOBs.
+    let ty = c.object_type("sys.xmltype").unwrap();
+    for sql in ["xmltype('<a>1</a>')", "xmlparse(document '<a>1</a>')"] {
+        let row = c.query_row(&format!("select {sql} from dual"), &()).unwrap().unwrap();
+        let object = Value::Object(ty.with_values(row.into_values()).unwrap());
+        let row = c.query_row("select extractvalue(:1, '/a') from dual", &(object,)).unwrap().unwrap();
+        assert_eq!(row.get::<i32>(0).unwrap(), 1, "{sql}");
+    }
 }
 
 #[test]

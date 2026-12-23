@@ -11,4 +11,4 @@ pub use json::Json;
 pub use number::Number;
 pub use object::{Object, ObjectType, TypeKind};
 pub use rowid::Rowid;
-pub use value::{FromValue, SqlType, Value};
+pub use value::{FromValue, SqlType, Value, Xml};

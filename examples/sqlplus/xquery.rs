@@ -36,13 +36,15 @@ impl SqlPlus {
         let mut prepared = session.connection.prepare(&sql);
         let rows = prepared.query(&())?;
         let count = self.show_rows(rows, false)?;
+        let sql_id = prepared.sql_id();
         let least = self.settings.least_reported();
         if least > 0 && count > 0 && count >= least {
             self.out.message(&format!("\n{count} item(s) selected.\n"));
         } else if least > 0 {
             self.out.message("");
         }
-        self.show_sql_id(prepared.sql_id());
+        self.note_sql_id(sql_id);
+        self.show_sql_id();
         Ok(())
     }
 }

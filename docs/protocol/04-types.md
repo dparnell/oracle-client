@@ -123,6 +123,8 @@ Lengths up to 245 take one byte.
 * A nested table column cannot store null objects.
 
 **XMLTYPE** is an opaque image: ub1, four bytes of flags, then the text (flag 4) or a CLOB locator (flag 1).
+Flag `400` marks what SQL/XML functions composed or extracted; SQL*Plus indents only values without it. With flag `1000` (`XMLPARSE`) a header precedes the content:
+`DEADBEEF`, ub2 1, ub2 length of the header, and more. With flag `100000` (items of an XQuery sequence) four bytes do.
 
 **ANYDATA**: `85 01`, length, `01 01 02`, kind (`02` built-in, `04` named type), ub2 type code, for named types the OID (16 bytes)
 and ub2 version, null flag, four-byte length and data. All integers are fixed-size. The codes differ from those above:

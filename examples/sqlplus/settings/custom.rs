@@ -274,6 +274,7 @@ pub(super) fn store_escchar(s: &Settings) -> String {
 }
 
 const SQL_ID: Keyword = Keyword("sql_id", 0);
+const ONLY: Keyword = Keyword("only", 0);
 
 /// What is said about executed statements.
 #[derive(Debug, Clone, Copy)]
@@ -286,23 +287,36 @@ pub struct Feedback {
     pub sql_id: bool,
 }
 
+/// `SET FEEDBACK {n | ON | OFF | ONLY} [SQL_ID]`
 pub(super) fn set_feedback(app: &mut SqlPlus, words: &mut Words) -> Outcome {
-    let only = words.accept(Keyword("only", 0));
-    let least = if only || words.accept(ON) {
-        1
-    } else if words.accept(OFF) {
-        0
-    } else if words.peek().is_some_and(|w| w.is(SQL_ID)) {
-        return Err(Failure::with_usage(sp2!(306, "Invalid option."), "Usage: SET FEEDBACK {n | ON | OFF | ONLY} [SQL_ID]"));
-    } else {
-        number("feedback", words, &(0..=50000))?
+    const USAGE: &str = "Usage: SET FEEDBACK {n | ON | OFF | ONLY} [SQL_ID]";
+    let no_option = |word: &str| Failure::with_usage(sp2!(158, "unknown SET option \"{word}\""), USAGE);
+    if words.accept(SQL_ID) {
+        let missing = Failure::with_usage(sp2!(306, "Invalid option."), USAGE);
+        if [ON, OFF, ONLY, SQL_ID].into_iter().any(|k| words.accept(k)) || words.is_empty() {
+            return Err(missing);
+        }
+        let Some(w) = words.next()? else { return Err(missing) };
+        app.report(missing);
+        return Err(no_option(&w.text));
+    }
+    let only = words.accept(ONLY);
+    let least = match () {
+        _ if only || words.accept(ON) => 1,
+        _ if words.accept(OFF) => 0,
+        _ => number("feedback", words, &(0..=50000))?,
     };
     let sql_id = words.accept(SQL_ID);
+    // The original takes a second word for the number of rows, too, without a meaning.
+    let is_followed = only && !sql_id && [ON, OFF, ONLY].into_iter().any(|k| words.accept(k));
+    if (only || sql_id) && !is_followed {
+        if let Some(w) = words.peek().filter(|w| !super::can_be_set(&w.text)) {
+            return Err(no_option(&w.text));
+        }
+    }
     app.settings.feedback = Feedback { least, only, sql_id };
     app.change_speed(only, Scope::WithoutLayout);
-    if !sql_id {
-        app.defines.remove(crate::feedback::SQL_ID);
-    }
+    app.track_sql_id(sql_id);
     Ok(())
 }
 
@@ -313,7 +327,13 @@ pub(super) fn show_feedback(app: &mut SqlPlus) -> Outcome<String> {
         0 => "feedback OFF".into(),
         n => format!("FEEDBACK ON for {n} or more rows"),
     };
-    Ok(text + if sql_id { " SQL_ID ON" } else { "" })
+    // Without the newer options the text is that of older releases.
+    Ok(text
+        + match (sql_id, only) {
+            (true, _) => " SQL_ID ON",
+            (false, true) => " SQL_ID OFF",
+            (false, false) => "",
+        })
 }
 
 pub(super) fn store_feedback(s: &Settings) -> String {
@@ -332,8 +352,6 @@ pub(super) fn set_history(app: &mut SqlPlus, words: &mut Words) -> Outcome {
         DEFAULT
     } else if words.accept(OFF) {
         0
-    } else if words.is_empty() {
-        return Ok(());
     } else {
         number("history", words, &(0..=100_000))?
     };
@@ -374,6 +392,7 @@ pub(super) fn store_rowlimit(s: &Settings) -> String {
 
 pub(super) fn set_statementcache(app: &mut SqlPlus, words: &mut Words) -> Outcome {
     let size = number("statementcache", words, &(0..=32767))?;
+    app.connected("SET STATEMENTCACHE")?;
     app.settings.statement_cache = size;
     app.apply_statement_cache();
     Ok(())
@@ -386,9 +405,14 @@ pub(super) fn set_jsonprint(app: &mut SqlPlus, words: &mut Words) -> Outcome {
         (Keyword("pretty", 0), JsonPrint::Pretty),
         (Keyword("ascii", 0), JsonPrint::Ascii),
     ];
+    let no_option = |word: &str| Failure::with_usage(sp2!(158, "unknown SET option \"{word}\""), USAGE);
     if let Some(w) = words.next()? {
-        app.settings.json_print =
-            lookup(TABLE, &w.text).ok_or_else(|| Failure::with_usage(sp2!(158, "unknown SET option \"{}\"", w.text), USAGE))?;
+        let print = lookup(TABLE, &w.text).ok_or_else(|| no_option(&w.text))?;
+        // Nothing may follow, not even another setting.
+        if let Some(w) = words.next()? {
+            return Err(no_option(&w.text));
+        }
+        app.settings.json_print = print;
     }
     Ok(())
 }

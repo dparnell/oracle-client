@@ -88,7 +88,6 @@ fn default_width(c: &Column, s: &Settings, date_width: usize) -> Option<usize> {
         SqlType::Bfile => 80,
         SqlType::Cursor => 20,
         SqlType::Boolean => 5,
-        _ if c.type_name == XML => long,
         SqlType::Object(_) | SqlType::Ref(_) | SqlType::Other(_) => s.line_size as usize,
     })
 }
@@ -182,19 +181,32 @@ impl Layout {
         kind(format!("{:>1$}", app.number_text(&f.value, self.number_width), self.number_width))
     }
 
-    /// The heading as a value of CSV: its first line, cut to a width that was asked for.
+    /// The heading as a value of CSV: its first line, cut to a width that was asked for. That of a column with `NOPRINT`
+    /// is empty.
     fn csv_heading(&self, csv: &Csv) -> String {
+        if !self.print {
+            return csv.quoted("");
+        }
         let line = self.heading.first().map_or("", String::as_str);
         let width = if self.formatted && !self.numeric { self.width } else { usize::MAX };
-        csv.text(&line.chars().take(width).collect::<String>())
+        csv.quoted(&line.chars().take(width).collect::<String>())
     }
 
-    /// A value of CSV. Plain numbers and empty values are not quoted.
+    /// A value of CSV. Plain numbers and empty values are not quoted. Floating-point numbers keep the width of their
+    /// column.
     fn csv_value(&self, csv: &Csv, f: &Field) -> String {
-        match f.text.as_str() {
-            "" => String::new(),
-            text if self.numeric && self.model.is_none() => text.to_string(),
-            text => csv.text(if self.numeric { text.trim_start() } else { text }),
+        let text = match f.value {
+            Value::Float(_) | Value::Double(_) if self.numeric => {
+                let width = self.model.as_ref().map_or(self.number_width, Format::width);
+                format!("{:>width$}", f.text.trim_start())
+            }
+            _ if self.numeric => f.text.trim_start().to_string(),
+            _ => f.text.clone(),
+        };
+        if text.is_empty() || self.numeric && self.model.is_none() {
+            text
+        } else {
+            csv.text(&text)
         }
     }
 
@@ -402,13 +414,12 @@ impl Report {
     /// Prints a row as CSV, the first one after the headings. There are no pages, titles or breaks.
     fn csv_row(&self, app: &mut SqlPlus, fields: &[Field]) {
         let csv = app.settings.markup.csv;
-        let shown = || self.layouts.iter().zip(fields).filter(|(layout, _)| layout.print);
         if self.rows == 1 && app.settings.heading {
-            let headings: Vec<String> = shown().map(|(layout, _)| layout.csv_heading(&csv)).collect();
+            let headings: Vec<String> = self.layouts.iter().map(|layout| layout.csv_heading(&csv)).collect();
             app.out.blank_lines(1);
             app.out.markup(&csv.row(&headings));
         }
-        let values: Vec<String> = shown().map(|(layout, f)| layout.csv_value(&csv, f)).collect();
+        let values: Vec<String> = self.layouts.iter().zip(fields).map(|(layout, f)| layout.csv_value(&csv, f)).collect();
         app.out.markup(&csv.row(&values));
     }
 
