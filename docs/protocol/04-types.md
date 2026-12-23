@@ -31,7 +31,8 @@ the numbers.
 **DATE**: century + 100, year of century + 100, month, day, hour + 1, minute + 1, second + 1. Years before Christ are
 negative, both parts below 100. **TIMESTAMP** adds nanoseconds, four bytes big-endian (absent if zero). **WITH TIME ZONE** holds the time in
 UTC and two more bytes: hours + 20 and minutes + 60 of the offset, or, if the first has bit `80`, a region number
-`(b1 & 7F) << 6 | b2 >> 2`. **WITH LOCAL TIME ZONE** holds the time in the
+`(b1 & 7F) << 6 | b2 >> 2`. If both sides have bit 2 of [run-time capability 6](09-capabilities.md#run-time-capabilities), which this client does not announce,
+a time with a region is local time instead, and the two lowest bits of the last byte are set. **WITH LOCAL TIME ZONE** holds the time in the
 *database's* zone, without saying so. The server does not convert it to the session's zone, even if the client defines the column as
 another type, so a client has to know the result of `SELECT DBTIMEZONE FROM DUAL`. That is an offset or the name of a region. With a region the value is local time by the
 server's rules for that date, which end around 2040; this client has the server list the changes from 1900 to 2100 with `FROM_TZ` and `AT TIME ZONE`. Of a time that occurs twice the later one is meant. The server counts by the Julian calendar before 15 October 1582.

@@ -18,11 +18,13 @@ Oracle publishes no description. The column *source* says how each meaning was f
 | **N** | read in the native client library, 11.2 or 21.9: the function that tests the bit, and what it does otherwise |
 | **J** | name of the constant in the JDBC driver (`KPCCAP_…`, `KOLE_…`, `KZTVOV_KPCLOG_…`), 21.9 |
 | **P** | name of the constant in python-oracledb (`TNS_CCAP_…`, `TNS_RCAP_…`), given where JDBC has none |
-| **?** | a side sets it, but its meaning was not found |
+| **H** | named in the header `oci.h` of the client's SDK |
+| **?** | a side sets it, but its meaning was not found; see [what is still unknown](#still-unknown) |
 
 J or P without M or N means that only the name is known, and the description is an interpretation of it. The library shows what a client does with the *server's* bits. What a
-server does with the client's bits shows only in M. The measurement covered logon, queries, LOBs, objects, XML, PL/SQL, implicit results, scrolling,
-errors and commit, but not queues, pools, XA, replication or failover. Bits without M had no visible effect there or were not tried: element 4 and the run-time array were left alone.
+server does with the client's bits shows only in M. The measurement cleared one bit at a time, also in the run-time array and in some of the server's elements on their way to the client,
+and compared about 65 kinds of work: logon, queries, LOBs, objects, XML, PL/SQL, batches, direct path, descriptions, scrolling, queues, distributed transactions, errors and more. It did not
+cover pools, notification, replication, failover and database links. Element 4 was left alone. Of the bits without M, those that 21.9 or 11.2 sets had no visible effect in all that; the others could not be tried.
 
 ## The arrays as seen
 
@@ -118,14 +120,14 @@ JDBC sets bit 4 of run-time element 6 only if values of 32767 bytes are allowed,
 | 10 | switch | | versions of object types are compared; if they differ, a describe reports ORA-22337 | N |
 | 11 | switch | | ? Set by everyone, no use found | ? |
 | 12 | switch | | client identifier may be sent as a piggyback | N |
-| 13 | switch | | creating a temporary LOB takes one more argument | N |
+| 13 | switch | | creating a temporary LOB takes one more argument. Cleared: the call is refused with ORA-03137 in 19.3 and ends the connection in 11.2 | M N |
 | 14 | switch | | statement is described on its own if the program asks for an attribute before executing it. JDBC and this client send 0 | N |
 
 ### 15: calls and rows, `TTC1`
 
 | bit | name | meaning | source |
 |---|---|---|---|
-| 1 | EOCS | replies end with a status word. Cleared: the server leaves it out and the original client waits for it forever | M N J |
+| 1 | EOCS | the end of a reply, STA or OER, begins with the ub4 status. Cleared: the server leaves these 4 bytes out and the original client waits for it forever | M N J |
 | 2 | PBLB | ? No effect seen | J |
 | 4 | FNTY | null function types and object data in the form of the original client. Cleared: 19.3 rejects the data types 58, 121 to 123, 245 and 246 in DTY, and the original client fails with ORA-03115 when it fetches a collection or `XMLTYPE`. JDBC and this client do without it | M N J |
 | 8 | INRC | indicator and return code are *left out* after each value of a row. Cleared: the server adds both, 4 bytes in native form, and the client fails with ORA-03106 because it does not expect them | M N J |
@@ -142,7 +144,7 @@ JDBC sets bit 4 of run-time element 6 only if values of 32767 bytes are allowed,
 | 2 | NOMIP | ? | J |
 | 4 | PDFC | closing cursors can wait and go as a piggyback in front of the next call | N J |
 | 8 | FEXF | execute and fetch in one call | N J |
-| 10 | FSAP | session attributes such as module, action and client identifier go in one common piggyback. Cleared: the original client hangs during logon | M N J |
+| 10 | FSAP | session attributes such as module, action and client identifier go in one common piggyback, and the end of a reply has their ub2 sequence number after the status. Cleared: the server leaves these 2 bytes out and the original client waits for them forever | M N J |
 | 20 | BFLTDBL | `BINARY_FLOAT` and `BINARY_DOUBLE` | N J |
 | 40 | CPSSDML | ? | J |
 | 80 | APCTX | application context as a piggyback | N J |
@@ -172,16 +174,16 @@ JDBC sets bit 4 of run-time element 6 only if values of 32767 bytes are allowed,
 | 10 | | ? | ? |
 | 20 | ARRAY | several LOBs in one read or write call; else ORA-01010 | N |
 | 40 | PRFCH | length, chunk size and first data come with the locator. Cleared: they are missing and 21.9 fails with ORA-03120 | M N J |
-| 80 | 12C | extensions of 12c. No effect seen | J |
+| 80 | 12C | LOBs made by SQL functions can be "abstract", bound to the query (`ABSTRACT_LOBS` in `V$TEMPORARY_LOBS`). Cleared: they are ordinary cached temporary LOBs, with other flags in the locator | M J |
 
 ### 25: queues and notification
 
 | bit | name | meaning | source |
 |---|---|---|---|
-| 1 | PROP_DQA | ? Array dequeue in propagation, going by the name | J |
+| 1 | PROP_DQA | array dequeue in propagation, going by the name. That is work between databases, so a client has no use for it | J |
 | 2 | BUFQ | buffered messages; else ORA-25301 | N J |
-| 4 | BPROP_RCV | ? Receives propagated buffered messages, going by the name | J |
-| 8 | ENQ_OPT | another form of the options when messages are enqueued | N J |
+| 4 | BPROP_RCV | receives propagated buffered messages, going by the name. Also between databases | J |
+| 8 | ENQ_OPT | enqueuing an array of messages has another layout. Cleared in the client: it sends 22 bytes more for the same two messages, and 19.3 and 11.2 fail with ORA-00600 [kwqierow2aqe:msgtype] | M N J |
 | 10 | NTFN_QPT | subscriptions have additional options | N J |
 | 20 | NTFN_GRP | grouping of notifications; else ORA-24916 | N J |
 | 40 | | ? | ? |
@@ -216,7 +218,7 @@ JDBC sets bit 4 of run-time element 6 only if values of 32767 bytes are allowed,
 
 | bit | name | meaning | source |
 |---|---|---|---|
-| 1 | SCTAF | scrollable cursors survive failover; else ORA-25401 | N J |
+| 1 | SCTAF | scrollable cursors survive failover; else ORA-25401. The reply to a scroll then has a row number in OER, from which the client can continue. Cleared: it is 0 | M N J |
 | 2 | FTHDR | ? | J |
 | 4 | CQC | result cache in the client | N J |
 | 8 | EDITION | editions; else ORA-38802 | N |
@@ -230,11 +232,10 @@ JDBC sets bit 4 of run-time element 6 only if values of 32767 bytes are allowed,
 | element | bit | name | meaning | source |
 |---|---|---|---|---|
 | 34 | number | CLIENT_FN | highest [server piggyback](08-packet-types.md#ttc-messages) the sender understands. With 0, the server sends no session settings (NLS) at logon and none of these messages later | M P |
-| 35 | 2, 4, 40 | | ? | ? |
+| 35 | 2, 4 | | ? | ? |
 | 35 | 20 | OCSSYNC | settings of the session arrive with the logon. Cleared: they come only with the reply to the next statement | M J |
+| 35 | 40 | | the information the client fetches to prepare failover contains one more number; without the bit the client takes it as −1 | N |
 | 35 | 80 | APPCONT_AUTO | automatic application continuity | J |
-
-The library also reads element 35 as a whole when it prepares failover.
 
 ### 36: XML
 
@@ -293,25 +294,43 @@ None of the servers here has elements 42 and later. What 21c and 23ai send there
 
 | element | bit | name | meaning | source |
 |---|---|---|---|---|
-| 0 | number | COMPAT | format of object images: 1 is that of 8.0, 2 that of 8.1 and later | N P |
-| 1 | switch | RT_TZ | time zones: DTY contains time zone data and datetimes are converted between time zones | N J |
+| 0 | number | COMPAT | format of object images: 1 is that of 8.0, 2 that of 8.1 and later. With 1, the server sends descriptions of types in a longer form | M N P |
+| 1 | switch | RT_TZ | time zones: DTY contains time zone data and datetimes are converted between time zones. If the two sides disagree, DTY is misread and the connection breaks (ORA-28547) | M N J |
 | 2 | 1 | | "native net" connection is available, see compile-time 24. No array here has it | N |
-| 3 | switch | | the client takes it into account when a program asks for certain attributes. Set by servers from 10.2 | ? |
-| 4 | number | | `18` in the original client and in servers from 10.2. Used when buffers are sized; meaning not clear | ? |
-| 5 | switch | | tested by 11.2 when an attribute is read. No array here has it | ? |
+| 3 | number | INST_TYPE | type of the instance, which programs read as attribute `OCI_ATTR_INST_TYPE`: 0 unknown, 1 database, 2 ASM and others. Clients send 0 | M N H |
+| 4 | number | | byte order of the machine, as its [representation of UB2](03-ttc.md#machine-formats): `18` (24) is little-endian. If both sides have the same, rows in the server's internal format, as in replication, need no conversion. JDBC sends 0 | N |
+| 5 | switch | ASM_VOL_SPRT | the instance supports ASM volumes, read as attribute `OCI_ATTR_ASM_VOL_SPRT`. No array here has it | M N H |
 | 6 | 1 | ZCPY | LOB data goes past the buffers of the session (zero copy) | N J |
-| 6 | 2 | | a `TIMESTAMP WITH TIME ZONE` is converted, not copied, if the time zone files of the two sides differ | N |
-| 6 | 4 | 32K | VARCHAR2 and RAW up to 32767 bytes. A server has it with `MAX_STRING_SIZE = EXTENDED` | N J |
+| 6 | 2 | | a `TIMESTAMP WITH TIME ZONE` with a *named* zone travels in local time, marked by the two lowest bits of its last byte. Without it, it travels [in UTC](04-types.md). If only one side assumes it, times are shifted or fail with ORA-01891. The server also adds `AUTH_TSTZ_ERROR_CHECK` to its reply to the logon | M N |
+| 6 | 4 | 32K | VARCHAR2 and RAW up to 32767 bytes. A server has it with `MAX_STRING_SIZE = EXTENDED`. Without the server's bit, the original client binds a long text as LONG, and inserting it into two LOB columns fails with ORA-01461 | M N J |
 | 6 | 8 | | statement that sets up the session also restores container and service (`CONTAINER=`, `SERVICE=`) | N |
 | 6 | 10 | SESSSTATEOPS | client may send operations on the session state | N J |
 | 6 | 20 | FEATURE_TRACK | client reports which features a program uses | N J |
 | 6 | 40 | | session state templates as a piggyback, see compile-time 39 | N |
-| 6 | 80 | | tested in connection with failover; purpose not clear | ? |
+| 6 | 80 | | the client need not keep a checksum of the rows it fetched. Without it, it does if failover is configured, to find out whether a repeated query returns the same rows. That the server does this instead is an assumption | N |
 | 12 | 1 | OPENTELEMETRY | tracing data | P |
+
+## Still unknown
+
+These bits are set by some side, but neither code nor measurement shows what they are for:
+
+* 2, 5 (bits 1, 2, 4), 6, 11, 29
+* 15 bits 2 (PBLB) and `80` (RSHP); 16 bits 2 (NOMIP) and `40` (CPSSDML); 20 bit 2
+* 23 bit `10`; 25 bit `40`; 26 bits 2 and 8; 31 bit 2 (FTHDR); 35 bits 2 and 4
+* 37 bits 1 (COLMETADATA), 4 and `40`; 40 bits 1 and `10` (BIG_TZTC); 42 bit 2
+
+What can be said about them:
+
+* No place was found where the original client looks at them in the server's array. The search covered 11.2 and 21.9, including indirect reads and those of several elements at once.
+* Clearing them in the client's array changed no message and no result in the work listed [above](#where-this-comes-from), with 21.9 against 19.3 and 11.2 against 11.2. That does not hold for 15 bit `80`, which these clients do not set, and says little about 40 bit `10` and 42 bit 2, which 19.3 lacks too.
+* The drivers JDBC, python-oracledb, node-oracledb and go-ora have no meaning for them, at most a name.
+
+They may matter to the server in work that was not measured, between two databases, or no longer at all. This client leaves them 0 except for
+5 bit 1, 6, 11 and 37 bit 1, and its tests pass that way. The code of a server would be needed to know more.
 
 ## What this client announces
 
 A bit must not be set just because a server might like it: it changes what the server sends. `oraclient` therefore announces less than the original, in
 `CLIENT_CCAPS` and `CLIENT_RCAPS` of [caps.rs](../../src/ttc/caps.rs). Before setting or clearing one, check what changes. Those that change the
-format of messages, and so need matching code, are 15 bits 1, 4, 8 and `20`, 26 bit 1, 27, 31 bit `20`, 35 bit `20` and 37 bits 2 and `20`. Raising 7 or 34 needs
-code as well.
+format of messages, and so need matching code, are 13, 15 bits 1, 4, 8 and `20`, 16 bit `10`, 25 bit 8, 26 bit 1, 27, 31 bit `20`, 35 bit `20` and 37 bits 2 and `20`,
+and of the run-time array 0, 1 and 6 bit 2. Raising 7 or 34 needs code as well.
