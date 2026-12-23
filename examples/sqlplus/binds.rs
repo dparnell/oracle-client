@@ -312,7 +312,7 @@ impl SqlPlus {
         }
         if v.ty == SqlType::Cursor {
             if !v.printed {
-                self.out.message("ERROR:\nORA-24338: statement handle not executed\n\n");
+                self.out.database_error(None, "ERROR:", "ORA-24338: statement handle not executed");
             }
             return Err(sp2!(625, "Error printing variable \"{name}\"").into());
         }

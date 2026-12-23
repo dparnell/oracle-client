@@ -282,7 +282,6 @@ impl Statement {
     pub(crate) fn new(conn: &Connection, text: &str) -> Statement {
         let parsed = sql::parse(text);
         // Trailing semicolons are only valid after PL/SQL blocks.
-        let text = if matches!(parsed.kind, Kind::PlSql) { text } else { text.trim_end() };
         let state = conn.cached_statement(text);
         let o = conn.options();
         Statement {
@@ -571,7 +570,9 @@ impl Statement {
         } else if fetch {
             st.defined = true;
         }
-        if !matches!(reply.end.code, 0 | 1403 | 24381) {
+        // For a block this is an exception that it did not handle, otherwise the end of the rows.
+        let not_found = plsql && reply.end.code == 1403;
+        if not_found || !matches!(reply.end.code, 0 | 1403 | 24381) {
             // A failed parse leaves an unusable cursor behind.
             if parse {
                 conn.discard_cursor(std::mem::take(&mut st.id), st.epoch);
@@ -694,17 +695,27 @@ impl Statement {
 
     /// Parses without executing and returns the result columns.
     pub fn describe(&mut self) -> Result<Arc<[Column]>> {
-        let h = &self.h;
-        let mut st = h.state()?;
-        if !st.columns.is_empty() || h.parsed.kind != Kind::Query {
+        let st = self.h.state()?;
+        if !st.columns.is_empty() || self.h.parsed.kind != Kind::Query {
             return Ok(st.columns.clone());
         }
+        drop(st);
+        self.parse()?;
+        Ok(self.h.state()?.columns.clone())
+    }
+
+    /// Parses without executing, to check the statement. The server executes DDL such as `create table` nevertheless.
+    pub fn parse(&mut self) -> Result<()> {
+        let h = &self.h;
+        let mut st = h.state()?;
+        let is_query = h.parsed.kind == Kind::Query;
+        let is_plsql = h.parsed.kind == Kind::PlSql;
         let e = Execute {
-            options: opt::PARSE | opt::DESCRIBE | opt::NOT_PLSQL,
+            options: opt::PARSE | if is_query { opt::DESCRIBE } else { 0 } | if is_plsql { 0 } else { opt::NOT_PLSQL },
             cursor: st.id,
             sql: &h.sql,
-            is_query: true,
-            is_plsql: false,
+            is_query,
+            is_plsql,
             iterations: 0,
             flags: 0,
             slots: &[],
@@ -724,7 +735,7 @@ impl Statement {
         st.id = r.end.cursor;
         st.columns = r.columns.unwrap_or_default().into();
         st.sql_id = r.sql_id;
-        Ok(st.columns.clone())
+        Ok(())
     }
 }
 

@@ -162,7 +162,7 @@ impl SqlPlus {
                 self.out.blank_lines(1);
             }
             _ => {
-                self.out.database_error(None, &missing_object(name));
+                self.out.database_error(None, "ERROR:", &missing_object(name));
                 known = false;
             }
         }
@@ -230,7 +230,7 @@ impl SqlPlus {
         if framed {
             self.out.markup("<pre>");
         }
-        self.out.database_error(None, &missing_object(name));
+        self.out.database_error(None, "ERROR:", &missing_object(name));
         if framed {
             self.out.markup("</pre>");
         }
@@ -244,7 +244,7 @@ impl SqlPlus {
         let expanded = expand(c, columns, 1, 0, options.depth as usize, &mut entries);
         self.show_entries(&entries);
         if let Err(name) = expanded {
-            self.out.database_error(None, &missing_object(&name));
+            self.out.database_error(None, "ERROR:", &missing_object(&name));
         }
         Ok(())
     }
@@ -368,7 +368,7 @@ impl SqlPlus {
 }
 
 fn missing_object(name: &str) -> String {
-    format!("ERROR:\nORA-04043: object {name} does not exist")
+    format!("ORA-04043: object {name} does not exist")
 }
 
 /// Type of a function's result.

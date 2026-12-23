@@ -70,6 +70,16 @@ impl SqlPlus {
         Ok(())
     }
 
+    /// Whether the error message of a statement shows where it is wrong. `XQUERY` runs another statement, and
+    /// `ALTER SESSION` has a place only if it was not even parsed.
+    fn shows_place(&self, sql: &str) -> bool {
+        if statement(sql.trim_start()) == Some(Language::XQuery) {
+            return false;
+        }
+        let is_setting = crate::feedback::sentence(sql, 0).as_deref() == Some("Session altered.");
+        !is_setting || self.session.as_ref().is_some_and(|s| s.connection.prepare(sql).parse().is_err())
+    }
+
     fn execute_statement(&mut self, sql: &str) -> Outcome {
         self.check_statement(sql)?;
         let start = Instant::now();
@@ -79,7 +89,14 @@ impl SqlPlus {
             _ => self.execute_with_binds(sql, start),
         };
         match result {
-            Err(Failure::Database { error, .. }) => Err(Failure::Database { error, sql: sql.to_string() }),
+            Err(Failure::Database { error, .. }) => {
+                let place = self.shows_place(sql);
+                // What a block wrote before it failed.
+                if matches!(error, Error::Db(_)) {
+                    self.show_server_output()?;
+                }
+                Err(Failure::Database { error, sql: sql.to_string(), place })
+            }
             Err(f) => Err(f),
             Ok(()) => {
                 self.sqlcode = 0;
@@ -177,7 +194,7 @@ impl SqlPlus {
             match failure {
                 None => {}
                 // Without a row the statement as a whole has failed.
-                Some(error) if report.rows() == 0 => return Err(error.into()),
+                Some(error) if report.rows() == 0 && batch.is_empty() => return Err(error.into()),
                 Some(error) => {
                     // The rows that came before the error stay.
                     self.show_error(&error, "");
@@ -305,18 +322,20 @@ impl SqlPlus {
         let position = match error {
             Error::Db(e) if !sql.is_empty() => usize::try_from(e.offset).unwrap_or(0),
             _ => {
-                self.out.database_error(None, &format!("ERROR:\n{text}"));
+                self.out.database_error(None, "ERROR:", &text);
                 return;
             }
         };
         let position = (0..=position.min(sql.len())).rev().find(|i| sql.is_char_boundary(*i)).unwrap_or(0);
         let before = &sql[..position];
         let number = before.matches('\n').count();
-        let column = before.rsplit('\n').next().map_or(0, |l| l.chars().count());
         let line = sql.split('\n').nth(number).unwrap_or_default();
-        // EXECUTE's block ends with a line break, which shows.
-        let gap = if sql.ends_with('\n') { "\n" } else { "" };
+        // What is missing at the end is shown at the last character.
+        let column = before.rsplit('\n').next().map_or(0, |l| l.chars().count()).min(line.chars().count().saturating_sub(1));
+        // The line break at the end of EXECUTE's block shows.
+        let is_call = sql.starts_with("BEGIN ") && sql.find('\n') == Some(sql.len() - 1);
+        let gap = if is_call { "\n" } else { "" };
         let place = format!("{line}\n{gap}{}*", " ".repeat(column));
-        self.out.database_error(Some(&place), &format!("ERROR at line {}:\n{text}", number + 1));
+        self.out.database_error(Some(&place), &format!("ERROR at line {}:", number + 1), &text);
     }
 }

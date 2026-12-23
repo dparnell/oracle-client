@@ -247,4 +247,10 @@ fn texts_are_wrapped() {
     assert_eq!(wrap_characters("abcdef\n\ngh", 4), ["abcd", "ef", "", "gh"]);
     assert_eq!(wrap_words("one two  three", 8), ["one two", "three"]);
     assert_eq!(wrap_words("abcdefghij k", 4), ["abcd", "efgh", "ij k"]);
+    assert_eq!(wrap_words("a\n \nb\n", 4), ["a", "", "b"]);
+    assert_eq!(wrap_error("a\n \nb\n", 4), ["a", "b"]);
+    // The lines of errors are one shorter, unless a word fills them.
+    assert_eq!(wrap_error("one two  three", 8), ["one two", "three"]);
+    assert_eq!(wrap_error("one two  three", 7), ["one", "two", "three"]);
+    assert_eq!(wrap_error("abcd efghi", 4), ["abcd", "efgh", "i"]);
 }

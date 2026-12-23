@@ -35,7 +35,12 @@ pub enum Failure {
     /// Text that is printed as it is: usage notes and the few messages without a number.
     Usage(String),
     /// The database or the network reported an error (`WHENEVER SQLERROR`).
-    Database { error: oraclient::Error, sql: String },
+    Database {
+        error: oraclient::Error,
+        sql: String,
+        /// The place in the statement is shown.
+        place: bool,
+    },
     /// A database error that was already printed.
     Reported(oraclient::Error),
     /// The operating system reported an error (`WHENEVER OSERROR`).
@@ -52,7 +57,7 @@ impl From<Message> for Failure {
 
 impl From<oraclient::Error> for Failure {
     fn from(error: oraclient::Error) -> Failure {
-        Failure::Database { error, sql: String::new() }
+        Failure::Database { error, sql: String::new(), place: false }
     }
 }
 

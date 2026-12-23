@@ -2,6 +2,7 @@
 //!
 //! Reports write their own rows. Everything else that has columns, such as titles and descriptions, goes through here.
 use crate::output::Output;
+use crate::report::wrap_error;
 use crate::settings::Settings;
 use crate::titles::PagedTitle;
 
@@ -102,16 +103,22 @@ impl Output {
         self.markup(&format!("\n{text}{end}\n"));
     }
 
-    /// Writes the lines of a database error, and before them the place in the statement.
-    pub fn database_error(&mut self, place: Option<&str>, lines: &str) {
+    /// Writes a database error, and before it the place in the statement. The text is wrapped at blanks to the line
+    /// size, without its empty lines. The heading before it is not.
+    pub fn database_error(&mut self, place: Option<&str>, heading: &str, text: &str) {
+        let text = wrap_error(text, self.line_size());
+        let lines: Vec<String> = std::iter::once(heading.to_string()).chain(text).collect();
         if !self.is_html() {
-            let place = place.map(|p| format!("{p}\n")).unwrap_or_default();
-            return self.markup_with_blanks(&format!("{place}{lines}\n\n"));
+            if let Some((line, marker)) = place.and_then(|p| p.split_once('\n')) {
+                self.markup(line);
+                self.markup_with_blanks(marker);
+            }
+            return self.markup(&format!("{}\n\n", lines.join("\n")));
         }
         if let Some(place) = place {
             self.preformatted(place);
         }
-        for line in lines.split('\n') {
+        for line in &lines {
             self.message(line);
         }
         self.markup("\n");
@@ -167,8 +174,13 @@ mod tests {
 
     #[test]
     fn errors() {
-        let text = html(|app| app.out.database_error(Some("select x\n       *"), "ERROR at line 1:\nORA-1"));
+        let text = html(|app| app.out.database_error(Some("select x\n       *"), "ERROR at line 1:", "ORA-1"));
         assert_eq!(text, "<pre>\nselect x\n       *\n</pre>\nERROR at line 1:\n<br>\nORA-1\n<br>\n\n\n");
+        let text = html(|app| {
+            app.execute_line("set linesize 10".into());
+            app.out.database_error(None, "ERROR at line 1:", "ORA-1: no such\n\nthing");
+        });
+        assert_eq!(text, "ERROR at line 1:\n<br>\nORA-1: no\n<br>\nsuch\n<br>\nthing\n<br>\n\n\n");
         assert_eq!(html(|app| app.out.notice("Done.")), "\nDone.<br>\n<br>\n\n\n");
     }
 }

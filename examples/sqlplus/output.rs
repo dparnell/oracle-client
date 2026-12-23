@@ -116,6 +116,10 @@ impl Output {
         self.message_end();
     }
 
+    pub fn line_size(&self) -> usize {
+        self.format.line_size
+    }
+
     /// Ends a message. Only HTML shows it.
     pub fn message_end(&mut self) {
         if self.format.html {

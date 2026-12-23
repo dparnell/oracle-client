@@ -217,7 +217,14 @@ impl Layout {
         let lines = match self.wrap {
             _ if self.numeric => vec![text.to_string()],
             Wrap::Character => wrap_characters(text, self.width),
-            Wrap::Word => wrap_words(text, self.width),
+            Wrap::Word => {
+                let mut lines = wrap_words(text, self.width);
+                // Only the last line can be empty.
+                let last = lines.pop();
+                lines.retain(|line| !line.is_empty());
+                lines.extend(last);
+                lines
+            }
             Wrap::Truncate => vec![text.lines().next().unwrap_or_default().chars().take(self.width).collect()],
         };
         lines.iter().map(|l| self.align(l)).collect()
@@ -262,13 +269,27 @@ pub fn wrap_characters(text: &str, width: usize) -> Vec<String> {
 
 /// Like [`wrap_characters`], but cuts at blanks where possible.
 pub fn wrap_words(text: &str, width: usize) -> Vec<String> {
+    wrap_at_blanks(text, width, width)
+}
+
+/// Wraps the text of a database error. Lines with blanks are shorter than the width, only a long word fills them.
+pub fn wrap_error(text: &str, width: usize) -> Vec<String> {
+    let mut lines = wrap_at_blanks(text, width, width.saturating_sub(1));
+    lines.retain(|line| !line.is_empty());
+    lines
+}
+
+/// Cuts at the last blank that leaves at most `longest` characters, and words without one after `width`.
+fn wrap_at_blanks(text: &str, width: usize, longest: usize) -> Vec<String> {
     let mut out = Vec::new();
     for line in text.strip_suffix('\n').unwrap_or(text).split('\n') {
         let mut rest: Vec<char> = line.trim().chars().collect();
-        while rest.len() > width {
-            let cut =
-                if rest[width].is_whitespace() { Some(width) } else { rest[..width].iter().rposition(|c| c.is_whitespace()) };
-            let cut = cut.filter(|&c| c > 0).unwrap_or(width);
+        while rest.len() > longest {
+            let blank = rest[..=longest].iter().rposition(|c| c.is_whitespace()).filter(|&c| c > 0);
+            let cut = blank.unwrap_or(width);
+            if cut >= rest.len() {
+                break;
+            }
             let tail = rest.split_off(cut);
             out.push(rest.iter().collect::<String>().trim_end().to_string());
             let start = tail.iter().position(|c| !c.is_whitespace()).unwrap_or(tail.len());

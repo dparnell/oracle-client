@@ -432,7 +432,7 @@ have the column's type; nothing is converted by the server.
 
 ## Describing
 
-`conn.prepare(sql).describe()` returns the columns of a query without running it, `conn.describe("SCHEMA.NAME")` tables, views, types, procedures, packages and more. Columns that are declared `INVISIBLE` come from `conn.invisible_columns(owner, table)`.
+`conn.prepare(sql).describe()` returns the columns of a query without running it, `.parse()` checks any statement (but executes DDL), `conn.describe("SCHEMA.NAME")` tables, views, types, procedures, packages and more. Columns that are declared `INVISIBLE` come from `conn.invisible_columns(owner, table)`.
 
 ## Formatting and arithmetic
 

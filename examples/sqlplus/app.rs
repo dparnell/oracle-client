@@ -389,7 +389,7 @@ impl SqlPlus {
             }
         }
         if *language != Language::Sql {
-            lines.push(line);
+            lines.push(line.trim_end().to_string());
             return Ok(Entry::Continue);
         }
         if trimmed.is_empty() && !self.settings.blank_lines {
@@ -407,12 +407,12 @@ impl SqlPlus {
             if statement(lines.join("\n").trim_start()) == Some(Language::PlSql) {
                 *language = Language::PlSql;
                 lines.pop();
-                lines.push(line);
+                lines.push(end.to_string());
                 return Ok(Entry::Continue);
             }
             return Ok(Entry::Execute);
         }
-        lines.push(line);
+        lines.push(end.to_string());
         if let Some(l) = statement(lines.join("\n").trim_start()) {
             *language = l;
         }
@@ -557,8 +557,8 @@ impl SqlPlus {
                     self.out.message(line);
                 }
             }
-            Failure::Database { error, sql } => {
-                self.show_error(&error, &sql);
+            Failure::Database { error, sql, place } => {
+                self.show_error(&error, if place { &sql } else { "" });
                 self.after_sql_error(error.code().unwrap_or(0));
             }
             Failure::Reported(error) => self.after_sql_error(error.code().unwrap_or(0)),

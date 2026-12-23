@@ -100,7 +100,7 @@ impl SqlPlus {
         let (message, statement) = match failure {
             Failure::Command(m) => (m.to_string(), &self.command),
             Failure::Usage(text) => (text.trim().to_string(), &self.command),
-            Failure::Database { error, sql } => (error.to_string(), sql),
+            Failure::Database { error, sql, .. } => (error.to_string(), sql),
             Failure::Reported(error) => (error.to_string(), &self.command),
             Failure::System { message, .. } => (message.to_string(), &self.command),
         };

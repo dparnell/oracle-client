@@ -705,6 +705,16 @@ fn describe_objects() {
     assert_eq!((text.kind, text.subprogram.arguments[0].data_type.as_str()), (MethodKind::Member, "VARCHAR2"));
     assert!(c.describe("oraclient_nowhere").is_err());
     let cols = c.prepare("select * from oraclient_desc").describe().unwrap();
+    c.prepare("insert into oraclient_desc select * from oraclient_desc").parse().unwrap();
+    c.prepare("begin raise no_data_found; end;").parse().unwrap();
+    // Not to be taken for the end of a query's rows.
+    assert_eq!(c.execute("begin raise no_data_found; end;", &()).unwrap_err().code(), Some(1403));
+    c.execute("insert into oraclient_desc select * from oraclient_desc where 1 = 0", &()).unwrap();
+    // Only the execution finds that the format is wrong.
+    let mut alter = c.prepare("alter session set nls_date_format='qqq'");
+    alter.parse().unwrap();
+    assert_eq!(alter.execute(&()).unwrap_err().code(), Some(1820));
+    assert_eq!(c.prepare("alter session set nosuch=1").parse().unwrap_err().code(), Some(2248));
     assert_eq!((cols[0].precision, cols[0].nullable, cols[1].char_size, cols[2].scale), (5, false, 30, 2));
 }
 
