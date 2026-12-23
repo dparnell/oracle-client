@@ -687,6 +687,26 @@ fn describe_objects() {
 }
 
 #[test]
+fn lengths_in_characters() {
+    let c = connect!();
+    let column = |sql: &str, b: Option<Bind>| {
+        let mut st = c.prepare(sql);
+        let rows = match b { Some(b) => st.query(&(b,)), None => st.query(&()) };
+        let k = rows.unwrap().columns()[0].clone();
+        (k.char_semantics, k.char_size)
+    };
+    let text = || Bind::typed(Value::Text("abcdef".into()), SqlType::Varchar);
+    // Different texts, because the server shares the description of a cursor.
+    assert_eq!(column("select substr(:1, 1, 3) bytes from dual", Some(text().with_size(20))), (false, 3));
+    assert_eq!(column("select substr(:1, 1, 3) chars from dual", Some(text().with_chars(20))), (true, 3));
+    assert_eq!(column("select cast('a' as varchar2(5 char)) from dual", None), (true, 5));
+    assert!(!column("select cast('a' as varchar2(5 byte)) from dual", None).0);
+    // Values of the full length, whatever their characters.
+    let r = c.execute("begin :1 := :1 || rpad('é', 19, 'é'); end;", &(Bind::in_out(Value::Text("😀".into()), SqlType::Varchar).with_chars(20),)).unwrap();
+    assert_eq!(r.out::<String>(0usize).unwrap(), format!("😀{}", "é".repeat(19)));
+}
+
+#[test]
 fn describe_invisible_columns() {
     let c = connect!();
     if c.server_version()[0] < 12 {

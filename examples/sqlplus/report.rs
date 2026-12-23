@@ -74,7 +74,11 @@ fn default_width(c: &Column, s: &Settings, date_width: usize) -> Option<usize> {
     let or_least = |width: usize| if width == 0 { least } else { width };
     Some(match &c.ty {
         SqlType::Number | SqlType::BinaryFloat | SqlType::BinaryDouble => return None,
-        SqlType::Varchar | SqlType::NVarchar | SqlType::Char | SqlType::NChar => or_least(c.char_size as usize),
+        SqlType::Varchar | SqlType::NVarchar | SqlType::Char | SqlType::NChar => {
+            // Lengths in bytes are taken as they are, although the characters may be fewer.
+            let is_national = matches!(c.ty, SqlType::NVarchar | SqlType::NChar);
+            or_least(if c.char_semantics || is_national { c.char_size } else { c.size } as usize)
+        }
         SqlType::URowid => c.size.max(18) as usize,
         SqlType::Raw => or_least(c.size as usize * 2),
         SqlType::Date => date_width,

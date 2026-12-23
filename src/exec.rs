@@ -38,6 +38,8 @@ pub mod flag {
     pub const IMPLICIT_RESULTS: u32 = 0x8000;
 }
 
+/// In descriptions of columns: the length of a text is defined in characters.
+const FL2_CHAR_SEMANTICS: u64 = 0x1000;
 const FL2_LOB_PREFETCH: u64 = 0x0200_0000;
 /// Field version of 11.1.
 const PREFETCH_VERSION: u8 = 5;
@@ -148,6 +150,8 @@ pub struct Column {
     pub size: u32,
     /// Maximum size in characters, for text.
     pub char_size: u32,
+    /// The length is defined in characters, as for `VARCHAR2(n CHAR)` and the national types, and not in bytes.
+    pub char_semantics: bool,
     pub precision: i32,
     /// -127 for floating-point NUMBER.
     pub scale: i32,
@@ -169,6 +173,7 @@ impl Column {
             ty,
             size,
             char_size: size,
+            char_semantics: false,
             precision: 0,
             scale: -127,
             type_schema: String::new(),
@@ -196,7 +201,7 @@ fn read_column(r: &mut impl Read, ver: u8) -> Result<Column> {
     }
     let flags = if ver >= 6 { r.ub4()? } else { 0 };
     let ty = SqlType::from_code(oac.dty, oac.form);
-    Ok(Column { name, nullable, ty, size: oac.size, char_size: oac.chars, precision: oac.precision as i32, scale: oac.scale, type_schema, type_name, is_json: flags & COLUMN_IS_JSON != 0, collation: oac.collation, oac })
+    Ok(Column { name, nullable, ty, size: oac.size, char_size: oac.chars, char_semantics: oac.flags2 & FL2_CHAR_SEMANTICS != 0, precision: oac.precision as i32, scale: oac.scale, type_schema, type_name, is_json: flags & COLUMN_IS_JSON != 0, collation: oac.collation, oac })
 }
 
 fn read_columns(r: &mut impl Read, ver: u8, count: usize) -> Result<Vec<Column>> {
@@ -399,6 +404,8 @@ pub struct Slot {
     pub size: u32,
     /// Maximum elements for a PL/SQL index-by table bind.
     pub array: Option<u32>,
+    /// Declared length of a text in characters.
+    pub chars: Option<u32>,
     pub values: Vec<Value>,
 }
 
@@ -408,6 +415,9 @@ impl Slot {
         if let Some(n) = self.array {
             o.flags |= ARRAY_BIND;
             o.max_elements = n;
+        }
+        if let (Some(n), SqlType::Varchar | SqlType::Char) = (self.chars, &self.ty) {
+            o.chars = n;
         }
         o
     }

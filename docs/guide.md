@@ -209,6 +209,8 @@ session's zone (`Config::time_zone`). When you send a timestamp without a zone, 
 If the database's zone is a named one with daylight saving time, each value has the offset of its own date, by the rules of the server. Such databases store
 local time, so of the hour that occurs twice in autumn the second one is meant.
 
+`Column::char_semantics` says whether the length of a text is defined in characters, as in `VARCHAR2(20 CHAR)`, or in bytes. `Bind::with_chars` declares a bind that way.
+
 Text of columns is converted by the server. Inside objects and in direct path loads the client has to do it. For most character sets it knows how;
 for East Asian and other multi-byte sets except Unicode it asks the server for the conversion of every character, once per process and character set, when the first type with
 text in it is used or the first text outside ASCII is loaded. That took about half a second with the server tried.

@@ -22,6 +22,8 @@ pub struct Bind {
     pub size: Option<u32>,
     pub value: Value,
     pub array: Option<u32>,
+    /// See [`Bind::with_chars`].
+    pub chars: Option<u32>,
 }
 
 impl Bind {
@@ -53,6 +55,13 @@ impl Bind {
     /// Sets the maximum size in bytes.
     pub fn with_size(mut self, n: u32) -> Bind {
         self.size = Some(n);
+        self
+    }
+    /// Declares a text of at most `n` characters, like `VARCHAR2(n CHAR)`, with room for the bytes of any `n` characters.
+    /// Expressions with the bind have [`Column::char_semantics`] then.
+    pub fn with_chars(mut self, n: u32) -> Bind {
+        self.chars = Some(n);
+        self.size = Some(n.saturating_mul(4));
         self
     }
 }
@@ -353,6 +362,7 @@ impl Statement {
         }
         for (pos, col) in cols.into_iter().enumerate() {
             let array = col.iter().filter_map(|b| b.array).max();
+            let chars = col.iter().filter_map(|b| b.chars).max();
             let mut dir = col.first().map_or(Dir::In, |b| b.dir);
             if self.h.parsed.returning_from.is_some_and(|r| pos >= r) {
                 dir = Dir::Out;
@@ -438,7 +448,7 @@ impl Statement {
                     _ => return Err(Error::Usage("give all or none of the timestamps for one bind a time zone".into())),
                 };
             }
-            out.push(Slot { ty, dir, size, array, values });
+            out.push(Slot { ty, dir, size, array, chars, values });
         }
         if self.h.parsed.returning_from.is_some() {
             // Input values for RETURNING positions are ignored by the server.

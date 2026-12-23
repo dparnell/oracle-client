@@ -142,7 +142,10 @@ impl Binds {
                 _ => Dir::In,
             };
             let value = if direction == Dir::Out { Value::Null } else { v.value.clone() };
-            let bind = Bind::typed(value, v.ty.clone()).with_dir(direction);
+            let mut bind = Bind::typed(value, v.ty.clone()).with_dir(direction);
+            if let Some((n, Unit::Characters)) = v.declared.length {
+                bind = bind.with_chars(n);
+            }
             parameters.push((
                 name.clone(),
                 match v.size() {
