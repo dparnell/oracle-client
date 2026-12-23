@@ -266,6 +266,7 @@ conn.commit()?;
 let temp = conn.create_temp_lob(&SqlType::Clob)?;             // freed when dropped
 temp.write_text(0, "draft")?;
 let file = conn.bfile("DATA_DIR", "input.txt")?;              // on the server
+let unset = conn.empty_bfile();                               // names no file, but is not NULL
 # Ok(()) }
 ```
 

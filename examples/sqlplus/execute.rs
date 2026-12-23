@@ -101,7 +101,7 @@ impl SqlPlus {
         let kind = prepared.kind();
         let is_block = kind == Kind::PlSql;
         let out_from = oraclient::sql::parse(sql).returning_from;
-        let parameters = self.binds.parameters(&names, is_block, out_from)?;
+        let parameters = self.binds.parameters(Some(&session.connection), &names, is_block, out_from)?;
         let mut snapshot = if trace.statistics && matches!(kind, Kind::Query | Kind::Dml) {
             self.start_statistics(kind == Kind::Dml)?
         } else {

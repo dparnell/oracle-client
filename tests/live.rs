@@ -312,6 +312,10 @@ fn temporary_lobs_and_files() {
     let f: Lob = one(&c, "select bfilename('ORACLIENT_NO_DIR', 'x.txt') from dual");
     assert_eq!(f.file_name().unwrap(), ("ORACLIENT_NO_DIR".into(), "x.txt".into()));
     assert!(f.file_exists().is_err() || !f.file_exists().unwrap());
+    // No file is not NULL.
+    let row = c.query_row("select :f, nvl2(:f, 1, 0) from dual", &oraclient::named! { "f" => c.empty_bfile() }).unwrap().unwrap();
+    assert_eq!(row.get::<Lob>(0).unwrap().file_name().unwrap(), (String::new(), String::new()));
+    assert_eq!(row.get::<i64>(1).unwrap(), 1);
 }
 
 #[test]

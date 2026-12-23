@@ -3,7 +3,7 @@ use crate::app::SqlPlus;
 use crate::lexer::Words;
 use crate::message::{sp2, Failure, Outcome};
 use oraclient::statement::Named;
-use oraclient::{Bind, Dir, Executed, SqlType, Value};
+use oraclient::{Bind, Connection, Dir, Executed, SqlType, Value};
 
 /// Unit of a declared length.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +58,8 @@ struct Variable {
     value: Value,
     /// The cursor was printed already, which can be done once.
     printed: bool,
+    /// A block has set the value. Until then a BFILE names no file, which is not the same as NULL.
+    assigned: bool,
 }
 
 impl Variable {
@@ -128,7 +130,13 @@ impl Binds {
     }
 
     /// The variables a statement refers to. Those from position `out_from` on only receive values.
-    pub fn parameters(&self, names: &[String], assigns: bool, out_from: Option<usize>) -> Outcome<Named> {
+    pub fn parameters(
+        &self,
+        connection: Option<&Connection>,
+        names: &[String],
+        assigns: bool,
+        out_from: Option<usize>,
+    ) -> Outcome<Named> {
         let mut parameters: Vec<(String, Bind)> = Vec::new();
         for (i, name) in names.iter().enumerate() {
             if parameters.iter().any(|(n, _)| n == name) {
@@ -141,7 +149,11 @@ impl Binds {
                 _ if assigns => Dir::InOut,
                 _ => Dir::In,
             };
-            let value = if direction == Dir::Out { Value::Null } else { v.value.clone() };
+            let value = match connection {
+                _ if direction == Dir::Out => Value::Null,
+                Some(c) if v.ty == SqlType::Bfile && !v.assigned => Value::Lob(c.empty_bfile()),
+                _ => v.value.clone(),
+            };
             let mut bind = Bind::typed(value, v.ty.clone()).with_dir(direction);
             if let Some((n, Unit::Characters)) = v.declared.length {
                 bind = bind.with_chars(n);
@@ -168,6 +180,7 @@ impl Binds {
                     value => value,
                 };
                 v.printed = false;
+                v.assigned = true;
             }
         }
     }
@@ -243,7 +256,7 @@ impl SqlPlus {
         }
         if !ty.is_empty() {
             let (declared, ty) = declaration(ty, value.is_some())?;
-            self.binds.put(Variable { name: name.clone(), declared, ty, value: Value::Null, printed: false });
+            self.binds.put(Variable { name: name.clone(), declared, ty, value: Value::Null, printed: false, assigned: false });
         }
         let v = self.binds.find_mut(&name).ok_or_else(|| sp2!(552, "Bind variable \"{}\" not declared.", name.to_lowercase()))?;
         match value {
@@ -284,6 +297,7 @@ impl SqlPlus {
     }
 
     fn print_variable(&mut self, name: &str) -> Outcome {
+        let connection = self.connected("PRINT")?.connection.clone();
         let v = self.binds.find(name).ok_or_else(|| sp2!(552, "Bind variable \"{}\" not declared.", name.to_uppercase()))?;
         if let Value::Cursor(cursor) = &v.value {
             let rows = cursor.rows();
@@ -307,17 +321,10 @@ impl SqlPlus {
         }
         // With the character that ends texts of the original, which counts for the statement's identifier.
         let sql = format!("SELECT :{} {} FROM SYS.DUAL\0", v.name, v.name);
-        let parameters = self.binds.parameters(&[v.name.to_uppercase()], false, None)?;
-        // The server takes the locator of no file for null.
-        let null = (v.ty == SqlType::Bfile).then(|| "bfilename(NULL)".to_string());
-        let mut statement = self.connected("PRINT")?.connection.prepare(&sql);
+        let parameters = self.binds.parameters(Some(&connection), &[v.name.to_uppercase()], false, None)?;
+        let mut statement = connection.prepare(&sql);
         let rows = statement.query(&parameters)?;
-        let usual = null.map(|null| std::mem::replace(&mut self.settings.null, null));
-        let shown = self.show_rows(rows, false);
-        if let Some(null) = usual {
-            self.settings.null = null;
-        }
-        shown?;
+        self.show_rows(rows, false)?;
         self.note_sql_id(statement.sql_id());
         self.show_sql_id();
         self.out.blank_lines(1);
@@ -391,9 +398,9 @@ mod tests {
     fn parameters_are_looked_up_without_case() {
         let mut app = SqlPlus::for_tests();
         app.variable("abc number").unwrap();
-        let named = app.binds.parameters(&["ABC".into(), "ABC".into()], true, None).unwrap();
+        let named = app.binds.parameters(None, &["ABC".into(), "ABC".into()], true, None).unwrap();
         assert_eq!(named.0.len(), 1);
         assert_eq!(named.0[0].1.dir, Dir::InOut);
-        assert!(app.binds.parameters(&["X".into()], true, None).is_err());
+        assert!(app.binds.parameters(None, &["X".into()], true, None).is_err());
     }
 }

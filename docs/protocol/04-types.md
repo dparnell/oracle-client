@@ -50,6 +50,7 @@ that was stored loses the rowid hint at its end, so do not compare the bytes.
 **LOBs in rows**: ub4 length of the locator, 0 for null. With prefetch follow ub8 total length, ub4 chunk size and, if data was
 asked for: (CLOB only: ub1 "variable width"; if 1, ub2 character set; ub1 form) and a CLR with the first part. Then
 the locator as a CLR. BFILEs are never prefetched. As a bind, a DALC.
+A BFILE that names no file has 255 bytes: `00 fd 00 00 08` and zeros. The server returns it as it is and does not take it for NULL.
 
 Locator bytes: `[4] & 40` or `[7] & 01`: temporary. `[6] & 80`: contents are UTF-16, little-endian if `[7] & 40`. All
 other bytes should be left to the server. **After every operation the server returns the locator; use the new one.**

@@ -768,6 +768,11 @@ impl Connection {
         let r = self.query_row("select bfilename(:1, :2) from dual", &[&directory, &name])?;
         r.ok_or_else(|| Error::proto("no row from dual"))?.get(0usize)
     }
+    /// A BFILE locator that names no file yet, like a descriptor fresh from `OCIDescriptorAlloc`.
+    /// The server does not take it for NULL.
+    pub fn empty_bfile(&self) -> Lob {
+        Lob::empty_file(self)
+    }
 
     // ----- object types
 

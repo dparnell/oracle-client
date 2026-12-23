@@ -238,6 +238,14 @@ impl Lob {
         locator.resize(locator.len().max(8), 0);
         Lob::new(conn, dty, form, locator, None, 0, None).expect("length checked")
     }
+    /// The locator has its full length, and a flag says that it is initialized.
+    pub(crate) fn empty_file(conn: &Connection) -> Lob {
+        const LEN: u8 = 253;
+        let mut locator = vec![0; LEN as usize + 2];
+        locator[1] = LEN;
+        locator[4] = 8;
+        Lob::from_locator(conn, 114, 0, locator)
+    }
     pub(crate) fn locator(&self) -> Vec<u8> {
         self.state().locator.clone()
     }

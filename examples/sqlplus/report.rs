@@ -170,8 +170,10 @@ impl Layout {
     }
 
     /// A value as `NEW_VALUE` stores it: numbers keep their type and do not get the format of the column.
+    /// The contents of a BLOB are left out.
     fn variable(&self, app: &SqlPlus, f: &Field) -> substitution::Value {
         let kind = match f.value {
+            _ if self.column.ty == SqlType::Blob => return substitution::Value::Text(String::new()),
             Value::Null => return substitution::Value::Text(String::new()),
             Value::Number(_) => substitution::Value::Number,
             Value::Float(_) => substitution::Value::BinaryFloat,
@@ -848,9 +850,10 @@ impl Report {
     }
 
     /// Stores a row in the variables named with `NEW_VALUE`, and the one before in those named with `OLD_VALUE`.
+    /// BFILE columns leave the variables as they are.
     fn set_variables(&self, app: &mut SqlPlus, fields: &[Field]) {
         for (i, layout) in self.layouts.iter().enumerate() {
-            if let Some(name) = &layout.new_value {
+            if let Some(name) = layout.new_value.as_ref().filter(|_| layout.column.ty != SqlType::Bfile) {
                 let value = layout.variable(app, &fields[i]);
                 app.defines.set(name, value);
             }
@@ -860,7 +863,7 @@ impl Report {
 
     fn set_old_variables(&self, app: &mut SqlPlus) {
         for (layout, f) in self.layouts.iter().zip(&self.previous) {
-            if let Some(name) = &layout.old_value {
+            if let Some(name) = layout.old_value.as_ref().filter(|_| layout.column.ty != SqlType::Bfile) {
                 let value = layout.variable(app, f);
                 app.defines.set(name, value);
             }
@@ -956,10 +959,18 @@ fn groups(app: &SqlPlus, layouts: &[Layout]) -> Vec<Group> {
     groups
 }
 
+/// Whether a value is the locator of a BFILE that names no file.
+fn names_no_file(value: &Value) -> bool {
+    matches!(value, Value::Lob(lob) if lob.is_file() && lob.file_name().is_ok_and(|(_, name)| name.is_empty()))
+}
+
 /// Text of a value in its column, not yet wrapped.
 fn text(app: &mut SqlPlus, value: &Value, position: usize, layout: &Layout) -> Outcome<String> {
     match (value, &layout.model) {
-        (Value::Null, _) => Ok(layout.null.clone()),
+        _ if value.is_null() || names_no_file(value) => Ok(match layout.column.ty {
+            SqlType::Bfile if layout.null.is_empty() => "bfilename(NULL)".into(),
+            _ => layout.null.clone(),
+        }),
         (Value::Cursor(_), _) => {
             let number = position + 1;
             Ok(format!("CURSOR STATEMENT : {number}"))
