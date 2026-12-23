@@ -1,0 +1,12 @@
+1 a & "c"
+SP2-0317: expected symbol name is missing
+2 a &
+3 a && "c"
+4 a &. b
+5 a &'c'
+6 X|
+7 & X
+8 a &%b
+9 &&X
+10 a &) b X
+editfile "mine"

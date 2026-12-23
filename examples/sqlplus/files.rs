@@ -169,7 +169,8 @@ impl SqlPlus {
         Ok(())
     }
 
-    fn run_shell(&mut self, command: &str) -> Outcome {
+    /// Runs a command and keeps its exit status in `_RC`. Without a command, a shell is started.
+    pub fn run_shell(&mut self, command: &str) -> Outcome {
         self.out.flush();
         let mut shell = if cfg!(windows) {
             std::process::Command::new(std::env::var_os("COMSPEC").unwrap_or_else(|| "cmd.exe".into()))

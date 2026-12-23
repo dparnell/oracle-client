@@ -292,14 +292,14 @@ impl SqlPlus {
     pub fn edit(&mut self, args: &str) -> Outcome {
         let name = Words::new(args).next()?.map(|w| with_extension(&w.text, &self.settings.suffix));
         let of_buffer = name.is_none();
-        let name = name.unwrap_or_else(|| self.settings.edit_file.clone());
+        let name = name.unwrap_or_else(|| with_extension(&self.settings.edit_file, &self.settings.suffix));
         if of_buffer {
             if self.buffer.is_empty() {
                 return Err(sp2!(107, "Nothing to save.").into());
             }
             std::fs::write(&name, self.buffer.text() + "\n/\n")
                 .map_err(|error| Failure::System { message: sp2!(110, "Cannot create save file \"{name}\""), error })?;
-            self.out.message(&format!("Wrote file {name}\n"));
+            self.out.message(&format!("Wrote file {name}"));
         }
         self.open_editor(&name)?;
         if of_buffer {
@@ -309,17 +309,17 @@ impl SqlPlus {
         Ok(())
     }
 
-    /// Runs the program that `_EDITOR` names and waits for its end.
+    /// Runs the program that `_EDITOR` names and waits for its end. The shell starts it, so that it may be a script and
+    /// have arguments.
     pub fn open_editor(&mut self, name: &str) -> Outcome {
-        self.out.flush();
-        let editor = self.defines.text("_EDITOR").to_string();
-        let mut parts = editor.split_whitespace();
-        let program = parts.next().unwrap_or(if cfg!(windows) { "notepad" } else { "vi" });
-        std::process::Command::new(program)
-            .args(parts)
-            .arg(name)
-            .status()
-            .map_err(|error| Failure::System { message: sp2!(646, "Unable to complete EDIT command"), error })?;
+        let editor = match self.defines.text("_EDITOR") {
+            "" if cfg!(windows) => "notepad",
+            "" => "vi",
+            editor => editor,
+        };
+        let command = if name.contains(' ') { format!("{editor} \"{name}\"") } else { format!("{editor} {name}") };
+        self.run_shell(&command)?;
+        self.out.blank_lines(1);
         Ok(())
     }
 }

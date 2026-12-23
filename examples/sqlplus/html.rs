@@ -113,15 +113,13 @@ impl Output {
                 self.markup(line);
                 self.markup_with_blanks(marker);
             }
-            return self.markup(&format!("{}\n\n", lines.join("\n")));
-        }
-        if let Some(place) = place {
+        } else if let Some(place) = place {
             self.preformatted(place);
         }
         for line in &lines {
-            self.message(line);
+            self.error_line(line);
         }
-        self.markup("\n");
+        self.blank_lines(2);
     }
 
     /// Writes lines that keep their layout in HTML too. Blanks do not become tabs.
@@ -183,12 +181,12 @@ mod tests {
     #[test]
     fn errors() {
         let text = html(|app| app.out.database_error(Some("select x\n       *"), "ERROR at line 1:", "ORA-1"));
-        assert_eq!(text, "<pre>\nselect x\n       *\n</pre>\nERROR at line 1:\n<br>\nORA-1\n<br>\n\n\n");
+        assert_eq!(text, "<pre>\nselect x\n       *\n</pre>\nERROR at line 1:\n<br>\nORA-1 \n<br>\n\n\n");
         let text = html(|app| {
             app.execute_line("set linesize 10".into());
             app.out.database_error(None, "ERROR at line 1:", "ORA-1: no such\n\nthing");
         });
-        assert_eq!(text, "ERROR at line 1:\n<br>\nORA-1: no\n<br>\nsuch\n<br>\nthing\n<br>\n\n\n");
+        assert_eq!(text, "ERROR at line 1:\n<br>\nORA-1: no \n<br>\nsuch \n<br>\nthing \n<br>\n\n\n");
         assert_eq!(html(|app| app.out.notice("Done.")), "\nDone.<br>\n<br>\n\n\n");
     }
 }

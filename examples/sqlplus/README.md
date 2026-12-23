@@ -88,7 +88,7 @@ your preferences there:
 ```sql
 set linesize window
 set sqlprompt "_user@_connect_identifier> "
-define _editor = vim
+define _editor = "code --wait"
 ```
 
 ## Entering commands
@@ -102,7 +102,7 @@ There are three kinds:
 | SQL\*Plus commands | the end of the line, unless it ends with a hyphen; a semicolon is ignored |
 
 - An empty line ends the entry of an SQL statement without executing it, unless `SQLBLANKLINES` is on. So does `.` for both languages.
-- The last statement stays in the *SQL buffer*. `/` executes it again, `LIST` shows it, and `EDIT` opens it in an editor.
+- The last statement stays in the *SQL buffer*. `/` executes it again, `LIST` shows it, and `EDIT` opens it in an [editor](#editing).
 - `#` in front of a SQL\*Plus command executes it in the middle of a statement.
 - `--`, `/* … */` and `REMARK` are comments.
 - `@name` starts a script, `$command` runs a command of the operating system, `?topic` asks for help.
@@ -134,6 +134,30 @@ Letters in brackets may be left out: `COL[UMN]` can be written `col`, `colu`, `c
 | `SAV[E] file [CRE[ATE] \| REP[LACE] \| APP[END]]` | writes the buffer to a file, `.sql` by default |
 | `GET file [LIST \| NOLIST]` | reads a file into the buffer |
 | `HIST[ORY]` | the commands typed so far, see [below](#history) |
+
+### Editing
+
+`EDIT` writes the buffer to `afiedt.buf` in the working directory (`SET EDITFILE` names another file), waits for the editor to end, and reads the file back.
+The statement is shown but not executed; `/` does that. `EDIT name` opens `name.sql` and leaves the buffer alone: run the file with `@name`.
+
+The variable `_EDITOR` contains the command that starts the editor, by default Notepad on Windows and `ed` elsewhere. An editor that returns at once needs an
+option to wait:
+
+```sql
+define _editor = "code --wait"
+```
+
+```text
+SQL> select ename
+  2  from emp
+  3
+SQL> edit
+Wrote file afiedt.buf
+
+  1  select ename, sal
+  2* from emp
+SQL> /
+```
 
 ### Executing
 
@@ -216,7 +240,7 @@ because it may contain a password.
 |---|---|
 | `HIST[ORY]`, `HISTORY LIST` | shows the commands with their numbers |
 | `HISTORY [n] RUN` | executes one again, by default the current one, which `HISTORY` marks with `*` |
-| `HISTORY [n] EDIT` | changes one in the editor; the result becomes a new entry |
+| `HISTORY [n] EDIT` | changes one in the [editor](#editing); the result becomes a new entry |
 | `HISTORY [n] DELETE`, `HISTORY CLEAR` | removes one or all |
 
 ## Settings
@@ -416,8 +440,50 @@ select 1 id, 'say "hi"' text from dual;
 The headings are preceded by an empty line, as in the original. `SET HEADING OFF` leaves out both; `PROMPT` can then write the headings.
 `-M "CSV ON"` on the command line does the same as the setting. To write a file, use `SPOOL`, with `SET TERMOUT OFF` to write only there. There is a complete script [below](#scripts).
 
-**HTML.** `SET MARKUP HTML ON [HEAD text] [BODY text] [TABLE text] [ENTMAP {ON | OFF}] [SPOOL {ON | OFF}] [PREFORMAT {ON | OFF}]` makes tables of reports. With
-`SPOOL ON` the spool file is a whole document.
+**HTML.** `SET MARKUP HTML ON [HEAD text] [BODY text] [TABLE text] [ENTMAP {ON | OFF}] [SPOOL {ON | OFF}] [PREFORMAT {ON | OFF}]`
+
+```sql
+set feedback off define off
+set markup html on spool on
+spool report.html
+select 1 id, 'a < b & c' text from dual;
+spool off
+set markup html off
+```
+
+makes `report.html` a whole document, with a style sheet and this table:
+
+```html
+<p>
+<table border='1' width='90%' align='center' summary='Script output'>
+<tr>
+<th scope="col">
+ID
+</th>
+<th scope="col">
+TEXT
+</th>
+</tr>
+<tr>
+<td align="right">
+         1
+</td>
+<td>
+a &lt; b &amp; c
+</td>
+</tr>
+</table>
+<p>
+```
+
+| option | |
+|---|---|
+| `SPOOL ON` | begins and ends spool files like documents; without it they contain only the tables |
+| `HEAD`, `BODY`, `TABLE` | contents of the head, and attributes of the tags `<body>` and `<table>` |
+| `ENTMAP OFF` | leaves `<`, `>`, `&` and `"` as they are, for values that are HTML themselves. **Only for values you trust**: they could contain scripts |
+| `PREFORMAT ON` | text in `<pre>` instead of tables |
+
+`-M "HTML ON"` on the command line makes a document of everything that is written to standard output.
 
 **Fixed width.** `SET PAGESIZE 0 FEEDBACK OFF TRIMSPOOL ON TAB OFF LINESIZE 32767` gives rows without anything around them.
 
@@ -439,11 +505,12 @@ GREETING
 Hello World
 ```
 
-They are replaced within quotes too. If a text contains an ampersand, use `SET DEFINE OFF`. **Do not put values from others into statements this way**: they can
-change what the statement does. That is what bind variables are for.
+They are replaced within quotes too. If a text contains an ampersand before a word, use `SET DEFINE OFF`.
 
-Predefined are `_USER`, `_CONNECT_IDENTIFIER`, `_PRIVILEGE`, `_DATE`, `_EDITOR`, `_SQLPLUS_RELEASE`, `_O_VERSION`, `_O_RELEASE`, and after `HOST` also `_RC`,
-its exit status.
+**Do not put values from others into statements this way**: they can change what the statement does. That is what bind variables are for.
+
+Predefined are `_USER`, `_CONNECT_IDENTIFIER`, `_PRIVILEGE`, `_DATE`, `_EDITOR`, `_SQLPLUS_RELEASE`, `_O_VERSION`, `_O_RELEASE`, and after `HOST` and
+`EDIT` also `_RC`, the exit status.
 
 **Bind variables** have a type and go to the server as values:
 

@@ -142,20 +142,27 @@ impl Output {
 
     /// Writes a line of a report. Unless trailing blanks are trimmed it is filled up to the line size.
     pub fn line(&mut self, text: &str) {
-        if self.format.html {
-            return self.put(self.escape(text).trim_end_matches(' '), true);
-        }
         let trimmed = text.trim_end_matches(' ');
-        let padded = if self.format.trim_output && self.format.trim_spool {
-            String::new()
-        } else {
-            format!("{trimmed:<0$}", self.format.line_size)
-        };
+        if self.has_tables() || self.format.trim_output && self.format.trim_spool {
+            return self.put(&self.escape(trimmed), true);
+        }
+        self.trimmed(&self.escape(&format!("{trimmed:<0$}", self.format.line_size)));
+    }
+
+    /// Writes a line without the blanks at its end where the settings demand that.
+    fn trimmed(&mut self, text: &str) {
+        let trimmed = text.trim_end_matches(' ');
         self.put_both(
-            if self.format.trim_output { trimmed } else { &padded },
-            if self.format.trim_spool { trimmed } else { &padded },
+            if self.format.trim_output { trimmed } else { text },
+            if self.format.trim_spool { trimmed } else { text },
             true,
         );
+    }
+
+    /// Writes a line of a database error.
+    pub fn error_line(&mut self, text: &str) {
+        self.trimmed(&self.escape(text));
+        self.message_end();
     }
 
     pub fn blank_lines(&mut self, count: usize) {
@@ -292,13 +299,14 @@ pub fn escape_html(text: &str) -> String {
     out
 }
 
-/// Replaces two or more blanks before a tab stop by a tab.
+/// Replaces two or more blanks before a tab stop by a tab, but not those at the end.
 fn compress(text: &str) -> String {
     const STOP: usize = 8;
     let mut out = String::with_capacity(text.len());
     let mut blanks = 0;
     let mut column = 0;
-    for c in text.chars() {
+    let end = text.trim_end_matches(' ').len();
+    for c in text[..end].chars() {
         column += 1;
         match c {
             ' ' if column % STOP == 0 && blanks > 0 => {
@@ -317,8 +325,7 @@ fn compress(text: &str) -> String {
             }
         }
     }
-    out.extend(std::iter::repeat_n(' ', blanks));
-    out
+    out + &text[end..]
 }
 
 /// Fits a file name's extension: `name` has one if there is a dot after the last separator.
@@ -344,6 +351,7 @@ mod tests {
         assert_eq!(compress("1234567  8"), "1234567  8");
         assert_eq!(compress("a b  c   d    e"), "a b  c\t d    e");
         assert_eq!(compress("x        y|"), "x\t y|");
+        assert_eq!(compress("a       b           "), "a\tb           ");
     }
 
     #[test]

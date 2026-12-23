@@ -129,7 +129,7 @@ impl SqlPlus {
 
     /// Replaces the references to substitution variables, asking for the values of undefined ones.
     ///
-    /// With `verify`, lines that change are shown before and after, as `SET VERIFY ON` demands.
+    /// With `verify`, lines with variables are shown before and after, as `SET VERIFY ON` demands.
     pub fn substitute(&mut self, text: &str, verify: bool) -> Outcome<String> {
         let Some(prefix) = self.settings.define.filter(|p| text.contains(*p)) else {
             return Ok(match self.settings.escape {
@@ -139,8 +139,8 @@ impl SqlPlus {
         };
         let mut lines = Vec::new();
         for (i, line) in text.split('\n').enumerate() {
-            let replaced = self.substitute_line(line, prefix)?;
-            if verify && self.settings.verify && line.contains(prefix) {
+            let (replaced, has_variables) = self.substitute_line(line, prefix)?;
+            if verify && self.settings.verify && has_variables {
                 self.out.message(&format!("old{:4}: {line}", i + 1));
                 self.out.message(&format!("new{:4}: {replaced}", i + 1));
             }
@@ -149,8 +149,10 @@ impl SqlPlus {
         Ok(lines.join("\n"))
     }
 
-    fn substitute_line(&mut self, line: &str, prefix: char) -> Outcome<String> {
+    /// The line with the values of its variables, and whether it has any.
+    fn substitute_line(&mut self, line: &str, prefix: char) -> Outcome<(String, bool)> {
         let mut out = String::new();
+        let mut has_variables = false;
         let mut rest = line;
         while let Some(c) = rest.chars().next() {
             rest = &rest[c.len_utf8()..];
@@ -173,22 +175,25 @@ impl SqlPlus {
             let end = after.find(ends_name).unwrap_or(after.len());
             let name = &after[..end];
             if name.is_empty() {
-                self.report(sp2!(317, "expected symbol name is missing").into());
+                // Before anything but the end of the line, the prefix is an ordinary character.
+                if after.is_empty() {
+                    self.report(sp2!(317, "expected symbol name is missing").into());
+                }
                 out.push(c);
+                if let Some(start) = start {
+                    out.push(prefix);
+                    rest = start;
+                }
                 continue;
             }
-            if let Err(f) = check_name(name) {
-                self.report(f);
-                out.push(c);
-                continue;
-            }
+            has_variables = true;
             rest = &after[end..];
             if let Some(concat) = self.settings.concat {
                 rest = rest.strip_prefix(concat).unwrap_or(rest);
             }
             out += &self.symbol(name, keep)?;
         }
-        Ok(out)
+        Ok((out, has_variables))
     }
 
     /// Value of a variable. One that is not defined is asked for, and with `keep` stays defined.

@@ -86,4 +86,4 @@ macro_rules! golden {
     };
 }
 
-golden!(buffer columns continuation reports settings_a_to_o settings_p_to_z statements variables);
+golden!(ampersands buffer columns continuation reports settings_a_to_o settings_p_to_z statements variables);

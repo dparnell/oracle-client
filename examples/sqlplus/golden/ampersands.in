@@ -1,0 +1,13 @@
+define x = X
+prompt 1 a & "c"
+prompt 2 a &
+prompt 3 a && "c"
+prompt 4 a &. b
+prompt 5 a &'c'
+prompt 6 & x|
+prompt 7 & & x
+prompt 8 a &%b
+prompt 9 &&&x
+prompt 10 a &) b &x
+set editfile mine
+show editfile

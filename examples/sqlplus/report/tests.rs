@@ -248,7 +248,7 @@ fn texts_are_wrapped() {
     assert_eq!(wrap_words("one two  three", 8), ["one two", "three"]);
     assert_eq!(wrap_words("abcdefghij k", 4), ["abcd", "efgh", "ij k"]);
     assert_eq!(wrap_words("a\n \nb\n", 4), ["a", "", "b"]);
-    assert_eq!(wrap_error("a\n \nb\n", 4), ["a", "b"]);
+    assert_eq!(wrap_error("a\n \nb\n", 4), ["a ", "b "]);
     // The line break after a full line counts as a line.
     assert_eq!(wrap_characters("abcd\nef\n", 4), ["abcd", "", "ef"]);
     assert_eq!(wrap_words("abcd\nef\n", 4), ["abcd", "", "ef"]);
@@ -258,7 +258,7 @@ fn texts_are_wrapped() {
     assert_eq!(chunks_of_words(" ab\n cd  ef", 4), ["ab\n", "cd", "ef"]);
     assert_eq!(chunks_of_words("abcdef", 4), ["abcd", "ef"]);
     // The lines of errors are one shorter, unless a word fills them.
-    assert_eq!(wrap_error("one two  three", 8), ["one two", "three"]);
-    assert_eq!(wrap_error("one two  three", 7), ["one", "two", "three"]);
-    assert_eq!(wrap_error("abcd efghi", 4), ["abcd", "efgh", "i"]);
+    assert_eq!(wrap_error("one two  three", 8), ["one two ", "three "]);
+    assert_eq!(wrap_error("one two  three", 7), ["one ", "two  ", "three "]);
+    assert_eq!(wrap_error("abcd efghi", 4), ["abcd", "efgh", "i "]);
 }

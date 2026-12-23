@@ -275,13 +275,18 @@ pub fn wrap_characters(text: &str, width: usize) -> Vec<String> {
 
 /// Like [`wrap_characters`], but cuts at blanks where possible.
 pub fn wrap_words(text: &str, width: usize) -> Vec<String> {
-    wrap_at_blanks(text, width, width)
+    wrap_at_blanks(text, width, width).iter().map(|line| line.trim_end().to_string()).collect()
 }
 
-/// Wraps the text of a database error. Lines with blanks are shorter than the width, only a long word fills them.
+/// Wraps the text of a database error. A blank ends each line, except for one that a long word fills.
 pub fn wrap_error(text: &str, width: usize) -> Vec<String> {
     let mut lines = wrap_at_blanks(text, width, width.saturating_sub(1));
-    lines.retain(|line| !line.is_empty());
+    lines.retain(|line| !line.trim_end().is_empty());
+    for line in &mut lines {
+        if line.chars().count() < width {
+            line.push(' ');
+        }
+    }
     lines
 }
 
@@ -300,7 +305,7 @@ fn wrap_at_blanks(text: &str, width: usize, longest: usize) -> Vec<String> {
             Some(blank) => blank,
             None => end.min(width),
         };
-        out.push(rest[..cut].iter().collect::<String>().trim_end().to_string());
+        out.push(rest[..cut].iter().collect());
         // The line break after a line of the full width makes a line of its own.
         let used = if cut == end && end < width { cut + 1 } else { cut };
         rest = rest.get(used..).unwrap_or_default();
