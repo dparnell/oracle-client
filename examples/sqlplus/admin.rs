@@ -119,6 +119,9 @@ impl SqlPlus {
 
     /// `STARTUP [FORCE] [RESTRICT] [QUIET] [MOUNT | OPEN [open options] [database] | NOMOUNT]`
     pub fn startup(&mut self, args: &str) -> Outcome {
+        if self.startup_pluggable(args)? {
+            return Ok(());
+        }
         let options = StartupOptions::parse(args)?;
         let c = self.administrator()?;
         c.startup_instance(options.how).map_err(plain)?;
@@ -161,6 +164,9 @@ impl SqlPlus {
         }
         if !words.is_empty() {
             return Err(sp2!(717, "illegal SHUTDOWN option").into());
+        }
+        if self.shutdown_pluggable(how)? {
+            return Ok(());
         }
         let c = self.administrator()?;
         c.shutdown_instance(how).map_err(plain)?;

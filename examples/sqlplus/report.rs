@@ -69,11 +69,14 @@ pub struct Layout {
 /// Width of a column without `FORMAT`, or `None` for numbers.
 fn default_width(c: &Column, s: &Settings, date_width: usize) -> Option<usize> {
     let long = s.long.min(s.long_chunk_size) as usize;
+    // Columns of nothing but nulls have no width of their own.
+    let least = if s.full_column_names { c.name.chars().count() } else { 1 };
+    let or_least = |width: usize| if width == 0 { least } else { width };
     Some(match &c.ty {
         SqlType::Number | SqlType::BinaryFloat | SqlType::BinaryDouble => return None,
-        SqlType::Varchar | SqlType::NVarchar | SqlType::Char | SqlType::NChar => c.char_size.max(1) as usize,
+        SqlType::Varchar | SqlType::NVarchar | SqlType::Char | SqlType::NChar => or_least(c.char_size as usize),
         SqlType::URowid => c.size.max(18) as usize,
-        SqlType::Raw => (c.size as usize * 2).max(1),
+        SqlType::Raw => or_least(c.size as usize * 2),
         SqlType::Date => date_width,
         SqlType::Timestamp | SqlType::TimestampTz | SqlType::TimestampLtz | SqlType::IntervalYM | SqlType::IntervalDS => 75,
         SqlType::Rowid => 18,

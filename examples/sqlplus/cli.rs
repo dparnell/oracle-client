@@ -6,7 +6,8 @@ use crate::lexer::Words;
 use crate::message::{sp2, Failure, Message, Outcome};
 use crate::output::Output;
 use crate::session::Logon;
-use crate::settings::{compatibility_version, is_supported_version, Markup, MarkupUsage};
+use crate::settings::{compatibility_version, is_supported_version, Markup, MarkupUsage, Scope};
+use crate::timing::local_time;
 use std::path::Path;
 
 const MARKUP_USAGE: MarkupUsage = MarkupUsage {
@@ -34,6 +35,10 @@ pub struct Arguments {
     pub compatibility: Option<[u32; 3]>,
     pub markup: Option<Markup>,
     pub preliminary: bool,
+    /// Starts with settings that are faster.
+    pub fast: bool,
+    /// Does not tell when the user logged on the last time.
+    pub no_login_time: bool,
     pub logon: Connect,
     /// The first script with its arguments.
     pub script: Vec<String>,
@@ -76,6 +81,10 @@ impl Arguments {
                 parsed.silent = true;
             } else if is(&a, "-l", "-logon") {
                 parsed.once = true;
+            } else if is(&a, "-f", "-fast") {
+                parsed.fast = true;
+            } else if is(&a, "-nologintime", "-nologintime") {
+                parsed.no_login_time = true;
             } else if is(&a, "-prelim", "-prelim") {
                 parsed.preliminary = true;
             } else if is(&a, "-r", "-restrict") {
@@ -171,7 +180,13 @@ impl SqlPlus {
             self.settings.sqlplus_compatibility = v;
         }
         let document = arguments.markup.as_ref().is_some_and(|m| !m.csv.on);
+        if arguments.fast {
+            self.settings.stay_fast();
+        }
         if let Some(markup) = arguments.markup.take() {
+            if markup.csv.on {
+                self.change_speed(true, Scope::All);
+            }
             self.settings.markup = markup;
             self.out.adopt(&self.settings);
         }
@@ -235,12 +250,13 @@ impl SqlPlus {
             print_usage(&mut self.out);
             return false;
         }
-        self.log_on(&arguments.logon, arguments.once)
+        self.log_on(arguments)
     }
 
-    fn log_on(&mut self, logon: &Connect, once: bool) -> bool {
+    fn log_on(&mut self, arguments: &Arguments) -> bool {
         const ATTEMPTS: u32 = 3;
-        let mut given = match logon {
+        let once = arguments.once;
+        let mut given = match &arguments.logon {
             Connect::No | Connect::Wrong => return true,
             Connect::Ask => String::new(),
             Connect::As(text) => text.clone(),
@@ -256,6 +272,9 @@ impl SqlPlus {
                 Ok(()) => {
                     if let (false, Some(s)) = (self.silent, &self.session) {
                         let banner = s.banner.clone();
+                        if let Some(time) = s.connection.last_login().filter(|_| !arguments.no_login_time) {
+                            self.out.put_text(&format!("Last Successful login time: {}", local_time(&time)));
+                        }
                         self.out.put_text(&format!("\nConnected to:\n{banner}\n"));
                     }
                     self.after_connecting();
@@ -312,6 +331,9 @@ mod tests {
         assert_eq!(a.script, ["run", "a", "b"]);
         assert_eq!(parse("/nolog").unwrap().logon, Connect::No);
         assert_eq!(parse("-H").unwrap().action, Action::Usage);
+        let a = parse("-F -NoLoginTime /nolog").unwrap();
+        assert!(a.fast && a.no_login_time);
+        assert!(parse("-nologin /nolog").is_err());
         assert!(parse("-R 4").is_err() && parse("/nolog a").unwrap().logon == Connect::Wrong && parse("-C 99 /nolog").is_err());
     }
     #[test]

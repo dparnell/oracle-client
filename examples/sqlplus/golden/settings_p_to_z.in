@@ -406,9 +406,6 @@ show sqlpluscompatibility
 prompt [set sqlpluscompatibility 7.3]
 set sqlpluscompatibility 7.3
 show sqlpluscompatibility
-prompt [set sqlpluscompatibility 12.1]
-set sqlpluscompatibility 12.1
-show sqlpluscompatibility
 prompt [set sqlpluscompatibility x]
 set sqlpluscompatibility x
 show sqlpluscompatibility

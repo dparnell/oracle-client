@@ -193,6 +193,9 @@ impl SqlPlus {
             return Ok(line);
         }
         self.out.set_visible(true);
+        if self.settings.fits_window {
+            self.fit_window();
+        }
         if !self.silent {
             self.out.prompt(prompt);
         }

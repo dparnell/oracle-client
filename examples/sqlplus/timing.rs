@@ -10,6 +10,13 @@ pub fn today(format: &str) -> String {
     chrono::Local::now().format(format).to_string()
 }
 
+/// A time, in the time zone of this computer.
+pub fn local_time(time: &Timestamp) -> String {
+    use chrono::TimeZone;
+    let local = chrono::Local.timestamp_opt(time.unix_seconds(), 0).single();
+    local.map_or_else(|| time.to_string(), |t| t.format("%a %b %d %Y %H:%M:%S %:z").to_string())
+}
+
 /// `Elapsed: HH:MM:SS.CC`
 fn elapsed(d: Duration) -> String {
     let (seconds, hundredths) = (d.as_secs(), d.subsec_millis() / 10);

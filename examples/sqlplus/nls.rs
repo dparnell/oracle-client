@@ -173,7 +173,7 @@ impl SqlPlus {
             }
             Value::Ref(b) => hex(b),
             Value::Boolean(b) => if *b { "TRUE" } else { "FALSE" }.into(),
-            Value::Json(j) => j.to_string(),
+            Value::Json(j) => self.settings.json_print.text(j).chars().take(long as usize).collect(),
             Value::Cursor(_) => String::new(),
         })
     }

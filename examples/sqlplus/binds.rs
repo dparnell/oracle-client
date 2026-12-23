@@ -35,9 +35,9 @@ impl std::fmt::Display for Declared {
 const TYPES: &[(&str, SqlType, Option<u32>)] = &[
     ("NUMBER", SqlType::Number, None),
     ("CHAR", SqlType::Char, Some(2000)),
-    ("VARCHAR2", SqlType::Varchar, Some(4000)),
+    ("VARCHAR2", SqlType::Varchar, Some(32767)),
     ("NCHAR", SqlType::NChar, Some(2000)),
-    ("NVARCHAR2", SqlType::NVarchar, Some(4000)),
+    ("NVARCHAR2", SqlType::NVarchar, Some(32767)),
     ("CLOB", SqlType::Clob, None),
     ("NCLOB", SqlType::NClob, None),
     ("BLOB", SqlType::Blob, None),
@@ -91,9 +91,11 @@ impl Variable {
     /// Room for the values that PL/SQL may assign, in bytes.
     fn size(&self) -> Option<u32> {
         const BYTES_PER_CHARACTER: u32 = 4;
+        /// Of a text in PL/SQL, in bytes.
+        const LONGEST: u32 = 32767;
         let (n, _) = self.declared.length.unwrap_or((1, Unit::Default));
         matches!(self.ty, SqlType::Char | SqlType::Varchar | SqlType::NChar | SqlType::NVarchar)
-            .then_some(n * BYTES_PER_CHARACTER)
+            .then_some((n * BYTES_PER_CHARACTER).min(LONGEST))
     }
 }
 
@@ -331,7 +333,7 @@ mod tests {
             app.variable(args).unwrap();
             assert_eq!(app.binds.0.last().unwrap().declared.to_string(), shown);
         }
-        for wrong in ["a date", "a varchar2(0)", "a varchar2(4001)", "a number(3)", "1a number", "zz"] {
+        for wrong in ["a date", "a varchar2(0)", "a varchar2(32768)", "a number(3)", "1a number", "zz"] {
             assert!(app.variable(wrong).is_err(), "{wrong}");
         }
     }

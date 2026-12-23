@@ -20,10 +20,11 @@ socket2 = "0.5"
 native-tls = { version = "0.2", optional = true }
 
 [dev-dependencies]
-# For the sqlplus example: the local time, hidden input and Ctrl+C.
+# For the sqlplus example: the local time, hidden input, Ctrl+C and the size of the window.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 ctrlc = "3"
 rpassword = "7"
+terminal_size = "0.4"
 
 [features]
 default = []

@@ -3,14 +3,17 @@
 //! [`SETTINGS`] has one row for each variable. Most are plain switches, numbers, characters or texts and need
 //! nothing else; the rest name functions of [`custom`] and [`markup`].
 mod custom;
+mod fast;
 mod markup;
 
 use crate::app::SqlPlus;
+use crate::json::JsonPrint;
 use crate::lexer::{excerpt, Keyword, Words};
 use crate::message::{sp2, Failure, Outcome};
 use std::ops::RangeInclusive;
 
 pub use custom::*;
+pub use fast::{Scope, SpedUp};
 pub use markup::*;
 
 /// Current values of the system variables.
@@ -27,6 +30,10 @@ pub struct Settings {
     pub close_cursor: bool,
     pub command_separator: Option<char>,
     pub column_separator: String,
+    /// `DESCRIBE` lists invisible columns too.
+    pub show_invisible: bool,
+    /// `DESCRIBE` marks columns with JSON.
+    pub show_json: bool,
     pub compatibility: Compatibility,
     pub concat: Option<char>,
     pub copy_commit: u32,
@@ -43,11 +50,16 @@ pub struct Settings {
     pub feedback: Feedback,
     pub flagger: Flagger,
     pub flush: bool,
+    /// The headings of columns without a width are shown in full.
+    pub full_column_names: bool,
     pub heading: bool,
     pub heading_separator: Option<char>,
     /// Connect identifier used when none is given.
     pub instance: Option<String>,
+    pub json_print: JsonPrint,
     pub line_size: u32,
+    /// Lines and pages follow the size of the window.
+    pub fits_window: bool,
     pub lob_offset: u32,
     /// Characters of large objects that come with their row.
     pub lob_prefetch: u32,
@@ -74,6 +86,7 @@ pub struct Settings {
     pub shift_in_out: bool,
     pub show_mode: ShowMode,
     pub space: u32,
+    pub sped_up: SpedUp,
     pub blank_lines: bool,
     pub sql_case: SqlCase,
     pub continue_prompt: String,
@@ -123,6 +136,8 @@ impl Default for Settings {
             close_cursor: false,
             command_separator: None,
             column_separator: " ".into(),
+            show_invisible: false,
+            show_json: false,
             compatibility: Compatibility::Native,
             concat: Some('.'),
             copy_commit: 0,
@@ -139,10 +154,13 @@ impl Default for Settings {
             feedback: Feedback { least: 6, only: false, sql_id: false },
             flagger: Flagger::Off,
             flush: true,
+            full_column_names: false,
             heading: true,
             heading_separator: Some('|'),
             instance: None,
+            json_print: JsonPrint::Normal,
             line_size: 80,
+            fits_window: false,
             lob_offset: 1,
             lob_prefetch: 0,
             log_source: String::new(),
@@ -165,6 +183,7 @@ impl Default for Settings {
             shift_in_out: false,
             show_mode: ShowMode::Off,
             space: 1,
+            sped_up: SpedUp::default(),
             blank_lines: false,
             sql_case: SqlCase::Mixed,
             continue_prompt: "> ".into(),
@@ -279,7 +298,7 @@ static SETTINGS: &[Setting] = {
     use Symbols::{Any, Punctuation};
     &[
         row("appinfo", 4, custom(set_appinfo, show_appinfo, store_appinfo)),
-        row("arraysize", 5, Number(|s| &mut s.arraysize, 1..=5000)),
+        row("arraysize", 5, Number(|s| &mut s.arraysize, 1..=100_000)),
         row("autocommit", 4, custom(set_autocommit, show_autocommit, store_autocommit)),
         row("autoprint", 5, Switch(|s| &mut s.autoprint)),
         row("autorecovery", 12, Switch(|s| &mut s.autorecovery)),
@@ -289,6 +308,8 @@ static SETTINGS: &[Setting] = {
         hidden(row("buffer", 3, custom(set_buffer, show_buffer, |_| String::new()))),
         hidden(row("closecursor", 8, Switch(|s| &mut s.close_cursor))),
         row("cmdsep", 4, Symbol(|s| &mut s.command_separator, ';', Punctuation)),
+        row("colinvisible", 6, Switch(|s| &mut s.show_invisible)),
+        row("coljson", 0, Switch(|s| &mut s.show_json)),
         row(
             "colsep",
             6,
@@ -338,11 +359,21 @@ static SETTINGS: &[Setting] = {
             custom(set_flagger, |app| Ok(format!("flagger {}", app.settings.flagger)), |s| format!("set flagger {}", s.flagger)),
         ),
         row("flush", 3, Switch(|s| &mut s.flush)),
+        row("fullcolname", 7, Switch(|s| &mut s.full_column_names)),
         row("heading", 3, Switch(|s| &mut s.heading)),
         row("headsep", 5, Symbol(|s| &mut s.heading_separator, '|', Punctuation)),
         not_stored(row("history", 4, custom(set_history, show_history, |_| String::new()))),
         not_stored(row("instance", 8, custom(set_instance, show_instance, |_| String::new()))),
-        row("linesize", 3, Number(|s| &mut s.line_size, 1..=32767)),
+        row(
+            "jsonprint",
+            0,
+            custom(
+                set_jsonprint,
+                |app| Ok(format!("jsonprint {}", app.settings.json_print)),
+                |s| format!("set jsonprint {}", s.json_print),
+            ),
+        ),
+        row("linesize", 3, custom(set_linesize, show_linesize, |s| format!("set linesize {}", s.line_size))),
         shown("lno", 0, |app| Ok(format!("lno {}", app.page.line_number(&app.settings)))),
         not_stored(row("loboffset", 5, Number(|s| &mut s.lob_offset, 1..=2_000_000_000))),
         row("lobprefetch", 7, Number(|s| &mut s.lob_prefetch, 0..=32767)),
@@ -468,9 +499,11 @@ static SETTINGS: &[Setting] = {
             custom(SqlPlus::set_error_logging, |app| Ok(app.show_error_logging()), |_| String::new()),
         )),
         // Reports on the database. They print their result themselves.
+        hidden(shown("cloud_identity", 8, SqlPlus::show_cloud_identity)),
         hidden(shown("con_id", 0, SqlPlus::show_container_id)),
         hidden(shown("con_name", 0, SqlPlus::show_container_name)),
         hidden(shown("edition", 7, SqlPlus::show_edition)),
+        hidden(shown("pdbdetails", 6, SqlPlus::show_pluggable_database_details)),
         hidden(shown("pdbs", 0, SqlPlus::show_pluggable_databases)),
         hidden(shown("sga", 3, SqlPlus::show_sga)),
         hidden(row("_prelim", 0, Switch(|s| &mut s.preliminary))),

@@ -99,7 +99,7 @@ impl Json {
             if c.is_ascii() {
                 out.push(c);
             } else {
-                c.encode_utf16(&mut [0; 2]).iter().for_each(|u| out.push_str(&format!("\\u{u:04x}")));
+                c.encode_utf16(&mut [0; 2]).iter().for_each(|u| out.push_str(&format!("\\u{u:04X}")));
             }
         }
         out
@@ -846,7 +846,7 @@ mod tests {
     #[test]
     fn ascii_text() {
         let v = Json::object([("é", "😀")]);
-        assert_eq!(v.to_ascii(), r#"{"\u00e9":"\ud83d\ude00"}"#);
+        assert_eq!(v.to_ascii(), r#"{"\u00E9":"\uD83D\uDE00"}"#);
         assert_eq!(v.to_ascii().parse::<Json>().unwrap(), v);
     }
 }

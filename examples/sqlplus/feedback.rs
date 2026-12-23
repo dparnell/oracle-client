@@ -57,6 +57,13 @@ const OBJECTS: &[(&str, &str)] = &[
     ("spfile", "File"),
     ("recyclebin", "Recyclebin"),
     ("dba_recyclebin", "DBA Recyclebin"),
+    // Since release 12.
+    ("analytic view", "Analytic view"),
+    ("attribute dimension", "Attribute dimension"),
+    ("audit policy", "Audit policy"),
+    ("inmemory join group", "Join group"),
+    ("materialized zonemap", "Materialized zonemap"),
+    ("pluggable database", "Pluggable database"),
 ];
 
 /// Kind of the object that a DDL statement concerns.
@@ -185,13 +192,15 @@ impl SqlPlus {
         if compiled_with_errors {
             let (kind, name) = compiled_unit(sql).unwrap_or_default();
             let verb = if first_words(sql).first().is_some_and(|w| w == "alter") { "altered" } else { "created" };
-            // Of two words, both are capitalized here.
-            let shown: Vec<String> = kind
-                .split(' ')
-                .map(|w| w.chars().take(1).chain(w.chars().skip(1).flat_map(char::to_lowercase)).collect())
-                .collect();
+            let capitalize =
+                |w: &str| w.chars().take(1).chain(w.chars().skip(1).flat_map(char::to_lowercase)).collect::<String>();
+            let shown = match kind.as_str() {
+                "ANALYTIC VIEW" | "ATTRIBUTE DIMENSION" => capitalize(&kind),
+                // Of two words, both are capitalized here.
+                _ => kind.split(' ').map(capitalize).collect::<Vec<_>>().join(" "),
+            };
             self.last_compiled = Some(format!("{kind} {name}"));
-            self.out.warning(&format!("Warning: {} {verb} with compilation errors.", shown.join(" ")));
+            self.out.warning(&format!("Warning: {shown} {verb} with compilation errors."));
             return;
         }
         if self.settings.feedback.least > 0 {
@@ -215,6 +224,9 @@ impl SqlPlus {
             "TYPE BODY",
             "TYPE",
             "DIMENSION",
+            "ATTRIBUTE DIMENSION",
+            "HIERARCHY",
+            "ANALYTIC VIEW",
             "JAVA SOURCE",
             "JAVA CLASS",
         ];
@@ -278,6 +290,8 @@ mod tests {
             ("CREATE OR REPLACE PACKAGE BODY p as", "Package body created."),
             ("create /* x */ unique index i on t(a)", "Index created."),
             ("drop materialized view log on t", "Materialized view log dropped."),
+            ("create or replace force analytic view v using t", "Analytic view created."),
+            ("alter pluggable database p open", "Pluggable database altered."),
             ("alter session set x = 1", "Session altered."),
             ("insert into t values(1)", "2 rows created."),
             ("merge into t", "2 rows merged."),

@@ -12,8 +12,6 @@ DEFINE X	       = "a 'b' c" (CHAR)
 SP2-0137: DEFINE requires a value following equal sign
 DEFINE Y	       = "" (CHAR)
 SP2-0136: DEFINE requires an equal sign (=)
-SP2-0318: symbol name beginning "abcde..." is too long (max 30)
-SP2-0553: Illegal variable name "".
 SP2-0135: symbol x is UNDEFINED
 Enter value for x: q1 done
 Enter value for x: q2 done

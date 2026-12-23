@@ -1,5 +1,6 @@
 //! `SET MARKUP`: output as HTML or CSV.
 use super::custom::missing;
+use super::fast::Scope;
 use super::{on_off, string, switch, unknown, Settings, OFF, ON};
 use crate::app::SqlPlus;
 use crate::lexer::{Keyword, Words};
@@ -161,7 +162,12 @@ pub(super) fn set_markup(app: &mut SqlPlus, words: &mut Words) -> Outcome {
     const HTML: &str = "Usage: SET MARKUP HTML [ON|OFF] [HEAD text] [BODY text]\n [TABLE text] [ENTMAP {ON|OFF}] [SPOOL {ON|OFF}] [PRE[FORMAT] {ON|OFF}]";
     const CSV: &str =
         "Usage: SET MARKUP [HTML html_options|CSV csv_options]\nSee SQL*Plus User's Guide for detailed HTML and CSV options.";
-    app.settings.markup.parse(words, &MarkupUsage { html: HTML, csv: CSV }, &mut app.out)
+    let is_csv = words.peek().is_some_and(|w| w.is(Keyword("csv", 0)));
+    app.settings.markup.parse(words, &MarkupUsage { html: HTML, csv: CSV }, &mut app.out)?;
+    if is_csv {
+        app.change_speed(app.settings.markup.csv.on, Scope::All);
+    }
+    Ok(())
 }
 
 pub(super) fn show_markup(app: &mut SqlPlus) -> Outcome<String> {

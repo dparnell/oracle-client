@@ -1,13 +1,12 @@
 //! `SHOW` options that query the data dictionary.
 use crate::app::SqlPlus;
 use crate::message::{not_connected, sp2, Outcome};
-use crate::session::Session;
 use crate::settings::RecordSeparator;
-use oraclient::{Params, Privilege, Rows};
+use oraclient::{Params, Rows};
 
 impl SqlPlus {
     /// Prints the rows of a query of SQL*Plus itself. Its columns have predefined formats.
-    fn show_query(&mut self, sql: &str, parameters: &impl Params) -> Outcome<u64> {
+    pub fn show_query(&mut self, sql: &str, parameters: &impl Params) -> Outcome<u64> {
         let rows = self.session.as_ref().ok_or_else(not_connected)?.connection.query(sql, parameters)?;
         let separator = std::mem::replace(&mut self.settings.record_separator, RecordSeparator::Off);
         let shown = self.show_all_rows(rows);
@@ -82,41 +81,6 @@ impl SqlPlus {
         }
         self.show_query("select sys_context('USERENV', 'CURRENT_EDITION_NAME') NAME_COL_PLUS_SHOW_EDITION from dual", &())?;
         Ok(String::new())
-    }
-
-    /// `SHOW CON_NAME`
-    pub fn show_container_name(&mut self) -> Outcome<String> {
-        self.check_containers("SHOW CONTAINER")?;
-        self.show_query("select sys_context('USERENV', 'CON_NAME') NAME_COL_PLUS_PDB_CONTAINER from sys.dual", &())?;
-        Ok(String::new())
-    }
-
-    /// `SHOW CON_ID`
-    pub fn show_container_id(&mut self) -> Outcome<String> {
-        self.check_containers("SHOW CONTAINER")?;
-        self.show_query("select sys_context('USERENV', 'CON_ID') NAME_COL_PLUS_PDB_CONTAINERID from sys.dual", &())?;
-        Ok(String::new())
-    }
-
-    /// `SHOW PDBS`, which only administrators may use.
-    pub fn show_pluggable_databases(&mut self) -> Outcome<String> {
-        let session = self.check_containers("SHOW PDBS")?;
-        if session.connection.config().privilege == Privilege::None {
-            return Err(sp2!(382, "The SHOW PDBS command is not available").into());
-        }
-        const SQL: &str = "SELECT CON_ID NAME_COL_PLUS_PDB_CON_ID, NAME NAME_COL_PLUS_PDB_NAME, \
-             OPEN_MODE NAME_COL_PLUS_PDB_OPEN_MODE, RESTRICTED NAME_COL_PLUS_PDB_RESTRICTED FROM V$PDBS";
-        self.show_query(SQL, &())?;
-        Ok(String::new())
-    }
-
-    /// Containers came with 12.1.
-    fn check_containers(&mut self, command: &str) -> Outcome<&Session> {
-        let session = &*self.connected(command)?;
-        if session.connection.server_version()[0] < 12 {
-            return Err(sp2!(614, "Server version too low for this feature").into());
-        }
-        Ok(session)
     }
 
     /// `SHOW SGA`

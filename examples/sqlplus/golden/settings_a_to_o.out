@@ -22,9 +22,6 @@ arraysize 15
 [set arraysize 0]
 SP2-0267: arraysize option 0 out of range (1 through 5000)
 arraysize 15
-[set arraysize 5001]
-SP2-0267: arraysize option 5001 out of range (1 through 5000)
-arraysize 15
 [set arraysize x]
 SP2-0268: arraysize option not a valid number
 arraysize 15

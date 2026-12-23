@@ -1,6 +1,7 @@
 //! System variables whose values are more than a switch, number, character or text.
-use super::{in_range, number, on_off, string, string_expected, switch, unknown, Settings, OFF, ON};
+use super::{fast::Scope, in_range, number, on_off, string, string_expected, switch, unknown, Settings, OFF, ON};
 use crate::app::SqlPlus;
+use crate::json::JsonPrint;
 use crate::lexer::{lookup, Keyword, Words};
 use crate::message::{sp2, Failure, Outcome};
 use std::fmt;
@@ -298,6 +299,7 @@ pub(super) fn set_feedback(app: &mut SqlPlus, words: &mut Words) -> Outcome {
     };
     let sql_id = words.accept(SQL_ID);
     app.settings.feedback = Feedback { least, only, sql_id };
+    app.change_speed(only, Scope::WithoutLayout);
     if !sql_id {
         app.defines.remove(crate::feedback::SQL_ID);
     }
@@ -373,10 +375,72 @@ pub(super) fn store_rowlimit(s: &Settings) -> String {
 pub(super) fn set_statementcache(app: &mut SqlPlus, words: &mut Words) -> Outcome {
     let size = number("statementcache", words, &(0..=32767))?;
     app.settings.statement_cache = size;
-    if let Some(s) = &app.session {
-        s.connection.set_statement_cache(size as usize);
+    app.apply_statement_cache();
+    Ok(())
+}
+
+pub(super) fn set_jsonprint(app: &mut SqlPlus, words: &mut Words) -> Outcome {
+    const USAGE: &str = "Usage: SET JSONPRINT {NORMAL | PRETTY | ASCII}";
+    const TABLE: &[(Keyword, JsonPrint)] = &[
+        (Keyword("normal", 4), JsonPrint::Normal),
+        (Keyword("pretty", 0), JsonPrint::Pretty),
+        (Keyword("ascii", 0), JsonPrint::Ascii),
+    ];
+    if let Some(w) = words.next()? {
+        app.settings.json_print =
+            lookup(TABLE, &w.text).ok_or_else(|| Failure::with_usage(sp2!(158, "unknown SET option \"{}\"", w.text), USAGE))?;
     }
     Ok(())
+}
+
+pub(super) fn set_linesize(app: &mut SqlPlus, words: &mut Words) -> Outcome {
+    let mut ahead = words.clone();
+    if ahead.accept(Keyword("window", 0)) && ahead.next()?.is_none() {
+        words.accept(Keyword("window", 0));
+        app.settings.fits_window = true;
+        app.fit_window();
+        return Ok(());
+    }
+    app.settings.line_size = number("linesize", words, &(1..=32767))?;
+    app.settings.fits_window = false;
+    Ok(())
+}
+
+pub(super) fn show_linesize(app: &mut SqlPlus) -> Outcome<String> {
+    let s = &app.settings;
+    Ok(format!("linesize {}{}", s.line_size, if s.fits_window { " WINDOW" } else { "" }))
+}
+
+impl SqlPlus {
+    /// Takes over the size of the window. Without one this ends.
+    pub fn fit_window(&mut self) {
+        match terminal_size::terminal_size_of(std::io::stdout()) {
+            Some((width, height)) => {
+                self.settings.line_size = u32::from(width.0).max(1);
+                self.settings.page_size = height.0.into();
+            }
+            None => {
+                self.settings.fits_window = false;
+                self.out.message("Warning: SET LINESIZE WINDOW is ignored in script redirection");
+            }
+        }
+    }
+
+    /// Chooses faster settings while a kind of output needs them, or goes back to the usual ones.
+    pub fn change_speed(&mut self, fast: bool, scope: Scope) {
+        if fast {
+            self.settings.speed_up(scope);
+        } else {
+            self.settings.slow_down();
+        }
+        self.apply_statement_cache();
+    }
+
+    fn apply_statement_cache(&self) {
+        if let Some(s) = &self.session {
+            s.connection.set_statement_cache(self.settings.statement_cache as usize);
+        }
+    }
 }
 
 /// Level of the SQL standard that statements are checked against.
@@ -656,7 +720,7 @@ pub(super) fn set_xml_check(app: &mut SqlPlus, words: &mut Words) -> Outcome {
 // ---- SQLPLUSCOMPATIBILITY ---------------------------------------------------------------------------------------
 
 const OLDEST: [u32; 3] = [7, 3, 4];
-const NEWEST: [u32; 3] = [11, 2, 0];
+const NEWEST: [u32; 3] = [21, 9, 0];
 
 /// Parses `version.release[.update]`.
 pub fn compatibility_version(text: &str) -> Option<[u32; 3]> {
@@ -664,7 +728,7 @@ pub fn compatibility_version(text: &str) -> Option<[u32; 3]> {
     Some([parts.next()??, parts.next()??, parts.next().unwrap_or(Some(0))?])
 }
 
-/// Whether a version is one the original supports.
+/// Whether a version is one the original of release 21 supports.
 pub fn is_supported_version(v: [u32; 3]) -> bool {
     (OLDEST..=NEWEST).contains(&v)
 }
@@ -674,7 +738,7 @@ pub(super) fn set_sqlplus_compatibility(app: &mut SqlPlus, words: &mut Words) ->
     let version = compatibility_version(&w.text)
         .ok_or_else(|| Failure::Usage("Usage: SET SQLPLUSCOMPAT[IBILITY] version.release.[update]".into()))?;
     if !is_supported_version(version) {
-        return Err(sp2!(746, "SQLPLUSCOMPATIBILITY option out of range (7.3.4 through 11.2.0)").into());
+        return Err(sp2!(746, "SQLPLUSCOMPATIBILITY option out of range (7.3.4 through 21.9.0)").into());
     }
     app.settings.sqlplus_compatibility = version;
     Ok(())

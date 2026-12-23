@@ -33,7 +33,25 @@ fn run(commands: &'static str) -> String {
 }
 
 /// Starts of the lines about settings that release 11.2 does not have, in `SHOW` and `STORE SET`.
-const NEWER: &[&str] = &["history is ", "lobprefetch ", "markup CSV ", "rowlimit ", "rowprefetch ", "statementcache is "];
+const NEWER: &[&str] = &[
+    "colinvisible ",
+    "coljson ",
+    "fullcolname ",
+    "history is ",
+    "jsonprint ",
+    "lobprefetch ",
+    "markup CSV ",
+    "rowlimit ",
+    "rowprefetch ",
+    "statementcache is ",
+];
+
+/// Ranges that later releases extended, with the present ones.
+const EXTENDED: &[(&str, &str)] = &[
+    ("arraysize option 0 out of range (1 through 5000)", "arraysize option 0 out of range (1 through 100000)"),
+    ("arraysize option -1 out of range (1 through 5000)", "arraysize option -1 out of range (1 through 100000)"),
+    ("(7.3.4 through 11.2.0)", "(7.3.4 through 21.9.0)"),
+];
 
 fn is_newer(line: &str) -> bool {
     let line = line.strip_prefix("set ").unwrap_or(line);
@@ -43,7 +61,10 @@ fn is_newer(line: &str) -> bool {
 fn compare(commands: &'static str, expected: &str) {
     const DAY_OF_THE_ORIGINAL: &str = "22-DEC-26";
     let today = crate::timing::today("%d-%b-%y").to_uppercase();
-    let expected = expected.replace(DAY_OF_THE_ORIGINAL, &today);
+    let mut expected = expected.replace(DAY_OF_THE_ORIGINAL, &today);
+    for (old, new) in EXTENDED {
+        expected = expected.replace(old, new);
+    }
     let output = run(commands);
     let output: Vec<&str> = output.lines().filter(|line| !is_newer(line)).collect();
     for (i, (ours, theirs)) in output.iter().copied().zip(expected.lines()).enumerate() {

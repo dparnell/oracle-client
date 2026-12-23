@@ -22,9 +22,6 @@ show arraysize
 prompt [set arraysize 0]
 set arraysize 0
 show arraysize
-prompt [set arraysize 5001]
-set arraysize 5001
-show arraysize
 prompt [set arraysize x]
 set arraysize x
 show arraysize

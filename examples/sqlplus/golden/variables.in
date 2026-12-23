@@ -13,7 +13,6 @@ define y=''
 define y
 def 9x = 3
 define a-b = 3
-define abcdefghijklmnopqrstuvwxyzabcdefghi = 3
 undefine x
 define x
 undefine x

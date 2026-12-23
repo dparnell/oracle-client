@@ -711,6 +711,12 @@ impl Connection {
     pub fn property(&self, key: &str) -> Option<String> {
         self.0.core.lock().unwrap_or_else(|e| e.into_inner()).props.get(key).cloned()
     }
+    /// When the user logged on before this session, in UTC. Servers report it since 12.1.
+    pub fn last_login(&self) -> Option<crate::types::Timestamp> {
+        let image = crate::auth::unhex(self.property("AUTH_LAST_LOGIN")?.as_bytes()).ok()?;
+        // The time zone behind the time is left empty.
+        crate::types::Timestamp::from_wire(image.get(..11)?).ok().map(|t| t.with_zone(crate::types::Zone::Offset(0)))
+    }
     /// Session id and serial number.
     pub fn session_id(&self) -> Option<(u32, u32)> {
         Some((self.property("AUTH_SESSION_ID")?.parse().ok()?, self.property("AUTH_SERIAL_NUM")?.parse().ok()?))

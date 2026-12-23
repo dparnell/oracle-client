@@ -8,7 +8,7 @@ use oraclient::Connection;
 const BFILE: &str = "BINARY FILE LOB";
 
 /// Data type in the form in which `DESCRIBE` shows it.
-fn type_name(c: &ColumnInfo) -> String {
+pub fn type_name(c: &ColumnInfo) -> String {
     let base = c.data_type.as_str();
     match base {
         "NUMBER" => match (c.precision, c.scale) {
@@ -65,7 +65,7 @@ fn widths(line_size: usize) -> (usize, usize) {
 }
 
 /// Columns before the name when lines are numbered.
-const NUMBER_WIDTH: usize = 10;
+pub const NUMBER_WIDTH: usize = 10;
 
 /// Line of an object type's attribute or a table's column.
 struct Entry {
@@ -114,7 +114,8 @@ impl SqlPlus {
         }
         let mut known = true;
         match found.detail {
-            Detail::Table { columns, .. } => {
+            Detail::Table { mut columns, .. } => {
+                self.mark_columns(&c, &found.owner, &found.name, &mut columns)?;
                 self.column_table(&c, &columns)?;
                 self.out.blank_lines(1);
             }
@@ -156,6 +157,10 @@ impl SqlPlus {
                 let object = if owner.is_empty() { name } else { format!("{owner}.{name}") };
                 return self.describe_query(&format!("{object}@{link}"));
             }
+            Detail::Other(kind) if kind == "HIERARCHY" || kind == "ANALYTIC VIEW" => {
+                self.describe_hierarchy(&c, &found.owner, &found.name, kind == "ANALYTIC VIEW")?;
+                self.out.blank_lines(1);
+            }
             _ => {
                 self.out.database_error(None, &missing_object(name));
                 known = false;
@@ -166,6 +171,31 @@ impl SqlPlus {
         }
         if !known {
             self.after_sql_error(4043);
+        }
+        Ok(())
+    }
+
+    /// Adds invisible columns, and says which columns are invisible or hold JSON, as `SET COLINVISIBLE` and `SET COLJSON`
+    /// ask for.
+    fn mark_columns(&self, c: &Connection, owner: &str, table: &str, columns: &mut Vec<ColumnInfo>) -> Outcome {
+        const JSON: &str = "select column_name from all_json_columns where owner = :1 and table_name = :2";
+        let visible = columns.len();
+        if self.settings.show_invisible {
+            columns.extend(c.invisible_columns(owner, table)?);
+        }
+        let mut json: Vec<String> = Vec::new();
+        if self.settings.show_json && c.server_version()[0] >= 12 {
+            for row in c.query(JSON, &(owner, table))? {
+                json.push(row?.get(0)?);
+            }
+        }
+        for (i, column) in columns.iter_mut().enumerate() {
+            column.name += match (i >= visible, json.contains(&column.name)) {
+                (true, true) => " (INVISIBLE, JSON)",
+                (true, false) => " (INVISIBLE)",
+                (false, true) => " (JSON)",
+                (false, false) => "",
+            };
         }
         Ok(())
     }

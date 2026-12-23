@@ -81,18 +81,12 @@ impl Defines {
     }
 }
 
-const LONGEST_NAME: usize = 30;
-
 pub fn is_name_character(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '_' | '$' | '#')
 }
 
 /// Checks the name of a substitution variable.
 pub fn check_name(name: &str) -> Outcome {
-    if name.chars().count() > LONGEST_NAME {
-        let start: String = name.chars().take(5).collect();
-        return Err(sp2!(318, "symbol name beginning \"{start}...\" is too long (max {LONGEST_NAME})").into());
-    }
     if name.is_empty() || !name.chars().all(is_name_character) {
         return Err(sp2!(553, "Illegal variable name \"{name}\".").into());
     }
@@ -111,11 +105,6 @@ impl SqlPlus {
         }
         let end = args.find(|c| !is_name_character(c)).unwrap_or(args.len());
         let (name, rest) = (&args[..end], args[end..].trim_start());
-        if name.chars().count() > LONGEST_NAME {
-            // The original goes on with an empty name.
-            self.report(check_name(name).expect_err("the name is too long"));
-            return check_name("");
-        }
         check_name(name)?;
         if rest.is_empty() {
             let value = self.defines.get(name).ok_or_else(|| sp2!(135, "symbol {name} is UNDEFINED"))?;
@@ -131,9 +120,6 @@ impl SqlPlus {
     /// `UNDEFINE name ...`
     pub fn undefine(&mut self, args: &str) -> Outcome {
         for name in args.split_whitespace() {
-            if name.chars().count() > LONGEST_NAME {
-                check_name(name)?;
-            }
             self.defines.remove(name);
         }
         Ok(())
@@ -271,6 +257,6 @@ mod tests {
     #[test]
     fn names_are_checked() {
         assert!(check_name("a_1$#").is_ok());
-        assert!(check_name("a-b").is_err() && check_name("").is_err() && check_name(&"x".repeat(31)).is_err());
+        assert!(check_name("a-b").is_err() && check_name("").is_err() && check_name(&"x".repeat(128)).is_ok());
     }
 }

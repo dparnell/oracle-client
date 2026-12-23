@@ -687,6 +687,42 @@ fn describe_objects() {
 }
 
 #[test]
+fn describe_invisible_columns() {
+    let c = connect!();
+    if c.server_version()[0] < 12 {
+        return;
+    }
+    let _t = Fixture::table(&c, "hidden", "a number, b varchar2(7) invisible, c number(3) invisible not null, d date");
+    let d = c.describe("oraclient_hidden").unwrap();
+    let Detail::Table { columns, .. } = d.detail else { panic!() };
+    assert_eq!(columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["A", "D"]);
+    let hidden = c.invisible_columns(&d.owner, &d.name).unwrap();
+    assert_eq!(hidden.iter().map(|c| (c.name.as_str(), c.data_type.as_str(), c.nullable)).collect::<Vec<_>>(), [("B", "VARCHAR2", true), ("C", "NUMBER", false)]);
+}
+
+#[test]
+fn last_login() {
+    let c = connect!();
+    if c.server_version()[0] < 12 {
+        return;
+    }
+    let before = c.last_login().expect("a time");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    // The clocks may differ a little.
+    assert!(before.zone == Zone::Offset(0) && before.unix_seconds() < now + 300, "{before}");
+}
+
+/// PL/SQL returns a text beyond 32767 bytes as a LOB.
+#[test]
+fn lob_for_a_text_bind() {
+    let c = connect!();
+    let r = c.execute("begin :1 := 'abc'; end;", &(Bind::typed(Value::Null, SqlType::Varchar).with_dir(oraclient::Dir::InOut).with_size(40000),)).unwrap();
+    let v: Value = r.out(0usize).unwrap();
+    let length = c.query_row("select length(:1) from dual", &(Bind::typed(v, SqlType::Varchar),)).unwrap().unwrap();
+    assert_eq!(length.get::<i32>(0).unwrap(), 3);
+}
+
+#[test]
 fn pooling() {
     let Some(cfg) = config() else { return };
     let p = PoolConfig::new(cfg, 1, 3).build().unwrap();

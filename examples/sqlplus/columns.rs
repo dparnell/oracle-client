@@ -165,6 +165,16 @@ const NEWER: &[(&str, &str, &str, bool)] = &[
     ("NAME_COL_PLUS_PDB_NAME", "CON_NAME", "a30", true),
     ("NAME_COL_PLUS_PDB_OPEN_MODE", "OPEN MODE", "a10", false),
     ("NAME_COL_PLUS_PDB_RESTRICTED", "RESTRICTED", "a10", false),
+    ("NAME_COL_PDB_APP_ROOT", "APP|ROOT", "a4", true),
+    ("NAME_COL_PDB_APP_PDB", "APP|PDB", "a3", true),
+    ("NAME_COL_PDB_APP_SEED", "APP|SEED", "a4", true),
+    ("NAME_COL_PDB_PROXY_PDB", "PXY|PDB", "a3", true),
+    ("NAME_COL_PDBD_NAME", "CON_NAME", "a28", true),
+    ("NAME_COL_PDBD_CON_ID", "CONID", "9999", false),
+    ("NAME_COL_PDB_APP_ROOT_CLONE", "APP|ROOT|CLONE", "a5", true),
+    ("NAME_COL_PDBD_RESTRICTED", "REST", "a4", false),
+    ("NAME_COL_PDB_APP_ROOT_CON_ID", "APP|ROOT|CONID", "9999", false),
+    ("NAME_COL_PDB_CLOUD_IDENTITY", "CLOUD IDENTITY", "", false),
 ];
 
 impl Columns {

@@ -123,6 +123,9 @@ fn split_name(s: &str) -> Result<Vec<String>> {
     }
 }
 
+/// What [`column`] reads from the views of columns.
+const COLUMN: &str = "column_name, decode(data_type_mod, 'REF', 'REF ') || data_type, data_type_owner, decode(char_used, 'C', char_length, data_length), data_precision, data_scale, nullable, char_used";
+
 impl Connection {
     /// Describes a table, view, procedure, package, type, sequence or synonym.
     ///
@@ -198,8 +201,7 @@ impl Connection {
         let from = |view: &str| -> Result<Vec<ColumnInfo>> {
             self.query(
                 &format!(
-                    "select column_name, decode(data_type_mod, 'REF', 'REF ') || data_type, data_type_owner, decode(char_used, 'C', char_length, data_length), data_precision, data_scale, nullable, char_used \
-                     from {view} where owner = :1 and table_name = :2 order by column_id"
+                    "select {COLUMN} from {view} where owner = :1 and table_name = :2 and column_id is not null order by column_id"
                 ),
                 &(owner, table),
             )?
@@ -212,6 +214,20 @@ impl Connection {
             return from("(select * from all_nested_table_cols where hidden_column = 'NO')");
         }
         Ok(columns)
+    }
+
+    /// The columns of a table that are declared `INVISIBLE`, which [`Connection::describe`] leaves out. Owner and name are
+    /// those of the [`Description`].
+    pub fn invisible_columns(&self, owner: &str, table: &str) -> Result<Vec<ColumnInfo>> {
+        if self.server_version()[0] < 12 {
+            return Ok(vec![]);
+        }
+        self.query(
+            &format!("select {COLUMN} from all_tab_cols where owner = :1 and table_name = :2 and column_id is null and user_generated = 'YES' order by internal_column_id"),
+            &(owner, table),
+        )?
+        .map(|r| column(&r?))
+        .collect()
     }
 
     fn describe_type(&self, owner: &str, name: &str) -> Result<Detail> {

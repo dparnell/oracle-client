@@ -381,6 +381,10 @@ impl Statement {
                 if let (Value::Text(_) | Value::Bytes(_), true) = (&v, ty.is_lob()) {
                     v = Value::Lob(conn.temp_lob_from(&ty, &v)?);
                 }
+                if let (Value::Lob(l), true) = (&v, matches!(ty, SqlType::Varchar | SqlType::NVarchar | SqlType::Char | SqlType::NChar | SqlType::Raw | SqlType::Long | SqlType::LongRaw)) {
+                    // Read now, because the connection is busy while the values are written.
+                    v = if l.is_text() { Value::Text(l.read_to_string()?) } else { Value::Bytes(l.read_to_vec()?) };
+                }
                 if matches!(ty, SqlType::Varchar | SqlType::NVarchar | SqlType::Char | SqlType::NChar | SqlType::Raw) {
                     let mut measure = |v: &Value| -> Result<()> {
                         if !v.is_null() {

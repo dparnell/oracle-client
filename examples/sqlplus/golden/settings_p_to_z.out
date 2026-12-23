@@ -364,9 +364,6 @@ sqlpluscompatibility 10.2.0
 [set sqlpluscompatibility 7.3]
 SP2-0746: SQLPLUSCOMPATIBILITY option out of range (7.3.4 through 11.2.0)
 sqlpluscompatibility 10.2.0
-[set sqlpluscompatibility 12.1]
-SP2-0746: SQLPLUSCOMPATIBILITY option out of range (7.3.4 through 11.2.0)
-sqlpluscompatibility 10.2.0
 [set sqlpluscompatibility x]
 Usage: SET SQLPLUSCOMPAT[IBILITY] version.release.[update]
 sqlpluscompatibility 10.2.0
