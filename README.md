@@ -33,7 +33,8 @@ cargo run --example queries
 `sqlplus` is a complete program: SQL\*Plus, with the commands, settings, prompts, messages and report layout of release 11.2. It takes the
 same command line (`cargo run --example sqlplus -- scott/tiger@//localhost:1521/XEPDB1`). What releases up to 21 added is there too:
 `SET MARKUP CSV`, `HISTORY`, `SET FEEDBACK ONLY` and `SQL_ID`, `SET ROWLIMIT`, `VARIABLE n NUMBER = 5`, `SET LINESIZE WINDOW`, the fast
-settings of `-F`, `SHOW PDBS`, `STARTUP PLUGGABLE DATABASE` and more.
+settings of `-F`, `SHOW PDBS`, `STARTUP PLUGGABLE DATABASE` and more. Its [documentation](examples/sqlplus/README.md) describes all commands and
+settings.
 
 `admin stop` shuts the database down. The others are harmless, but some need extra rights (queues, types, `ALTER SYSTEM`, the role `SODA_APP`).
 

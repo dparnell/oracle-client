@@ -19,6 +19,8 @@
 //! cargo run --example sqlplus -- -S /nolog @script.sql argument
 //! ```
 //!
+//! `README.md` in this directory describes how to use it.
+//!
 //! The modules, roughly from the outside in:
 //!
 //! - `cli` evaluates the command line, `app` holds the state and reads and dispatches commands.
